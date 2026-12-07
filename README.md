@@ -1,3 +1,7 @@
+AI Disclaimer: Written with Claude, thought of by me. Claude is not allowed to make any artwork.
+That requires a human, probably me, and probably resembles hot garbage.
+
+
 # Intracity Routes (Transport Fever 3) — prototype v1
 
 Mod id `intracity_routes_1`. One tag, `[Hub]`, marks hub stations, the lines the mod keeps and the
