@@ -1,0 +1,10 @@
+{
+    "archives": null,
+    "files": [
+        "intracity_routes/notifications/line_created.res.lua",
+        "intracity_routes/notifications/line_created.script.lua",
+        "intracity_routes/rules.lua",
+        "intracity_routes/intracity_routes.gs.lua",
+        "intracity_routes/intracity_routes.script.lua"
+    ]
+}

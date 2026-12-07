@@ -1,0 +1,4 @@
+{
+  "name": "Intracity Routes",
+  "description": "Tag a truck station next to your warehouses with [Hub] (or [Hub 300] for a 300 m radius) in its name. The mod keeps one line, \"Cst [Hub] <name> #<id>\", running from that station through your cargo stations and road stops in range and back, and adds or sends back idle trucks from your depots as the route needs them. Put the first truck on it yourself. Deliveries are real vehicle deliveries, so they count for income, town growth and subsidies. The mod never buys or sells vehicles and never touches lines it did not create."
+}
