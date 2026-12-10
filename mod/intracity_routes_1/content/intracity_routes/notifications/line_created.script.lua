@@ -16,10 +16,11 @@ M.useDataState = function(params)
 	local stops = tonumber(params.stops) or 0
 	local description
 	if params.kind == "bus" then
-		-- Bus handling is not built yet (2026-12-10): every line needs its bus from the player for now.
-		description = string.format("%s now has the bus line \"%s\" with %d stop%s. Assign a bus to it to "
-			.. "start service.", tostring(params.hubName or "A hub"), tostring(params.lineName or "?"), stops,
-			stops == 1 and "" or "s")
+		-- The hub's first bus comes from the player; after that the mod fills lines from depots.
+		description = string.format("%s now has the bus line \"%s\" with %d stop%s. %s",
+			tostring(params.hubName or "A hub"), tostring(params.lineName or "?"), stops, stops == 1 and "" or "s",
+			params.needsFirstBus and "Assign a bus to it to start service; the hub's other bus lines then get "
+				.. "idle buses from your depots." or "It gets an idle bus from your depots at the next refresh.")
 	else
 		description = string.format("%s now has the line \"%s\" with %d road stop%s. Assign trucks to it to "
 			.. "start deliveries.", tostring(params.hubName or "A hub"),

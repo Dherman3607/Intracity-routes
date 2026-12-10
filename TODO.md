@@ -232,6 +232,29 @@
   tagged [Taxi] (any case, anywhere in the name). A line stopping at two or more hubs is left
   alone and the mod renames it "Cst [Taxi] <name>" (Cst keeps Auto Line Namer off it). Stops of
   any line not adopted are still skipped.
+  **Step 2 built 2026-12-10, not yet tested in-game: bus handling.** Each bus on a mod bus line is
+  followed stop by stop (every postUpdate call): leaving the hub starts a trip, each departure adds
+  a leg (riders / seats) and a reading of the people waiting on the whole line, leaving the last
+  stop ends it ("bus trip: ... finished a trip: X% full ..."). At each refresh, per line:
+  rules.busAction on the last 3 trips since the last change (settings "Add a bus at average load"
+  80%, "Send a bus back below average load" 35%, sliders 1-100%). Shared with trucks (Claude's
+  choice, ask if separate settings are wanted): the wait after a change (truck wait setting), the
+  most buses per line (max trucks setting), the depot rules (tagged at once, others after the idle
+  days; buses the mod adds are tagged [Hub]). First bus: a line without a bus gets one only when
+  another line of the same hub has a bus. Seats come from the bus model's load configs.
+  Step 2 test (2026-12-10, 3 game months + more): trip tracking works (a 3-stop loop with one bus
+  takes about a month; Clinton 41%, 26%, 23%, Cave Spring 23%, ...; 2-4 waiting); "no change: not
+  every trip at least 80%" as expected. Send back confirmed: the user put a second bus on Clinton,
+  and after trips at 26%, 23%, 28% the mod sent 'Road Vehicle 4' to the depot (it picks the last
+  bus in the line's list, here the original one). User: about 3 months to react is fine. Not yet
+  seen in-game: adding a bus (needs 80% + 13 waiting), filling a second line of a hub.
+  Test 2 (2026-12-10): works. Clinton adopted 'Bus Passengers-Cli-LO-1' (now hub -> 5th Street ->
+  3rd Street; Ash Street dropped, outside 500 m), Cave Spring adopted 'Bus Passengers-CavSpr-LO-1'
+  (now hub -> Laurel Street -> Oak Street), 'CavSpr-Cli-IC-1' tagged [Taxi]. Bug: the stop the mod
+  added (Laurel Street) did not load passengers (blank stop config). Fixed: a stop new to a bus line,
+  or one loading nothing, copies the config of a stop on the line that loads something (else a
+  passengers-only config); adopted lines keep their customFilters. Debug logs each bus line's
+  stop loading. Note: a stop the player sets to load nothing gets passengers ticked again.
   Test 1 (2026-12-10): both hubs found a bus terminal but no stops: road stops report no transport
   modes (bus=false truck=false, passengersLoad true), so every road stop was rejected. Fixed: a
   road stop counts when a terminal loads passengers; stations still need the BUS mode.

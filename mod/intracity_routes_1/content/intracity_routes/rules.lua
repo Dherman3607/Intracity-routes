@@ -36,6 +36,17 @@ M.OPTIONS = {
 	busMaxStops = { "ir_bus_max_stops", { 2, 3, 4, 5, 6, 7, 8, 9, 10 }, 4 },
 }
 
+-- 1%..100% as fractions, for the two bus sliders (decided 2026-12-07: 1% steps; the slider's page
+-- step of 10 gives the 10% jumps).
+local PERCENT = {}
+for i = 1, 100 do
+	PERCENT[i] = i / 100
+end
+-- Add a bus when each of the last 3 trips averaged at least this full (default 80%).
+M.OPTIONS.busAddAt = { "ir_bus_add", PERCENT, 80 }
+-- Send a bus back (2+ buses) when each of the last 3 trips averaged below this (default 35%).
+M.OPTIONS.busBackBelow = { "ir_bus_back", PERCENT, 35 }
+
 ---------------------------------------------------------------------------------------------------
 -- Bus lines (decided with the user 2026-12-10; see TODO.md "Passenger routes")
 ---------------------------------------------------------------------------------------------------
@@ -97,6 +108,61 @@ function M.busLineName(hubName, hubId, k)
 		base = "Hub"
 	end
 	return string.format("%s%s %s Bus %d #%s.%d", M.PROTECT_PREFIX, M.TAG_PREFIX, base, k, tostring(hubId), k)
+end
+
+-- Bus trips (decided with the user 2026-12-07). A trip = a bus leaving each stop of the loop once,
+-- hub first; its load = the average over its legs, each leg weighted the same (riders on board
+-- leaving a stop / seats). Each trip also keeps the readings of people waiting on the whole line
+-- taken during it (wsum / wn).
+-- recent = finished trips, oldest first: { load, wsum, wn, vehicle }.
+function M.addBusTrip(recent, trip)
+	recent[#recent + 1] = trip
+	while #recent > M.TRIPS_KEPT do
+		table.remove(recent, 1)
+	end
+	return recent
+end
+
+-- What to do with a bus line at a refresh: "add", "remove" or nil, and a reason for the log.
+--   * send one back when the line has 2+ buses and each of the last 3 trips averaged below backBelow;
+--   * add one when each of the last 3 trips averaged at least addAt AND the people waiting on the
+--     line (averaged over the readings taken during those trips) are at least the average seats
+--     of the line's buses (buses of 14 and 12 seats -> 13 waiting), and the line has < maxBuses.
+function M.busAction(nBuses, maxBuses, recent, addAt, backBelow, avgSeats)
+	local n = #(recent or {})
+	if n < M.RECENT_DEPARTURES then
+		return nil, string.format("%d finished trip(s) since the last change, waiting for %d", n,
+			M.RECENT_DEPARTURES)
+	end
+	local loads, allLow, allHigh, wsum, wn = {}, true, true, 0, 0
+	for i = n - M.RECENT_DEPARTURES + 1, n do
+		local t = recent[i]
+		loads[#loads + 1] = string.format("%.0f%%", t.load * 100)
+		if t.load >= backBelow then
+			allLow = false
+		end
+		if t.load < addAt then
+			allHigh = false
+		end
+		wsum, wn = wsum + (t.wsum or 0), wn + (t.wn or 0)
+	end
+	local waiting = wn > 0 and wsum / wn or 0
+	local text = string.format("last %d trips %s full, %.1f waiting on average", M.RECENT_DEPARTURES,
+		table.concat(loads, ", "), waiting)
+	if nBuses > 1 and allLow then
+		return "remove", string.format("%s; %d buses, each trip below %.0f%%", text, nBuses, backBelow * 100)
+	end
+	if not allHigh then
+		return nil, string.format("%s; not every trip at least %.0f%%", text, addAt * 100)
+	end
+	if avgSeats == nil or waiting < avgSeats then
+		return nil, string.format("%s; fewer waiting than one bus's seats (%s)", text,
+			avgSeats and string.format("%.1f", avgSeats) or "seats unknown")
+	end
+	if nBuses >= maxBuses then
+		return nil, string.format("%s; busy, but the line has the maximum of %d bus(es)", text, maxBuses)
+	end
+	return "add", string.format("%s; at least one bus's seats (%.1f) waiting", text, avgSeats)
 end
 
 -- Lines tagged "[Taxi]" (any case, anywhere in the name) are never adopted by a hub (decided

@@ -309,6 +309,12 @@ local function readState(state)
 	-- "<hub id>.<slice>" -> game time a line creation was requested.
 	s.busLines = s.busLines or {}
 	s.busPending = s.busPending or {}
+	-- Bus handling: tostring(line) -> { recent = finished trips (rules.addBusTrip), lastChange };
+	-- tostring(bus) -> the trip under way { line, stops, sum, n, wsum, wn }; tostring(bus) ->
+	-- "<stop count>|<departure times>" last seen.
+	s.busTrips = s.busTrips or {}
+	s.busRun = s.busRun or {}
+	s.busSeen = s.busSeen or {}
 	-- tostring(warehouse id) -> { lastChange = game time }: when the mod last added or removed a
 	-- truck on the route (or first saw the route)
 	s.fleet = s.fleet or {}
@@ -1680,6 +1686,33 @@ local function buildLine(resolved, existing, sourceConfig, listLen, pax)
 		return nil
 	end
 	local oldStops = {}
+	-- Bus lines: a stop new to the line loads what the line's other stops load (passengers); the
+	-- game's blank stop config loads nothing (Laurel Street, 2026-12-10). Without such a stop, a
+	-- config loading passengers only is made.
+	local paxTemplate = nil
+	if pax then
+		if existing ~= nil then
+			pcall(function()
+				line.customFilters = existing.customFilters
+			end)
+			for _, s in ipairs(toList(existing.stops)) do
+				local okL, yes = pcall(loadsAnything, s.stopConfig)
+				if okL and yes then
+					paxTemplate = s.stopConfig
+					break
+				end
+			end
+		end
+		if paxTemplate == nil and listLen ~= nil then
+			local okP, paxId = pcall(api.res.cargoTypeRep.getPassengerCargoTypeId)
+			if okP and type(paxId) == "number" then
+				paxTemplate = makeStopConfig({ paxId }, listLen)
+			end
+		end
+		if paxTemplate == nil then
+			warn("no passenger stop config to copy or make; new stops on this bus line will load nothing")
+		end
+	end
 	if existing ~= nil then
 		pcall(function()
 			line.vehicleInfo = existing.vehicleInfo
@@ -1732,7 +1765,25 @@ local function buildLine(resolved, existing, sourceConfig, listLen, pax)
 				stop.stopConfig = api.type.Line.StopConfig.new(old.stopConfig)
 			end)
 		end
-		if listLen ~= nil then
+		if pax then
+			-- Also a stop already on the line that loads nothing (stops the mod added before this fix).
+			local okOld, oldLoads = pcall(function()
+				return old ~= nil and loadsAnything(old.stopConfig)
+			end)
+			if (old == nil or (okOld and not oldLoads)) and paxTemplate ~= nil then
+				local okT, errT = pcall(function()
+					stop.stopConfig = api.type.Line.StopConfig.new(paxTemplate)
+				end)
+				if not okT then
+					okT, errT = pcall(function()
+						stop.stopConfig = paxTemplate
+					end)
+				end
+				if not okT then
+					warn("could not set passenger loading on new bus stop %s: %s", tostring(r.station), tostring(errT))
+				end
+			end
+		elseif listLen ~= nil then
 			local current = nil
 			pcall(function()
 				current = stop.stopConfig
@@ -4012,6 +4063,27 @@ local function busHubStation(wh)
 	return maybe
 end
 
+-- Debug text: a line's customFilters and, per stop, whether it loads passengers and the length of
+-- its cargo lists, e.g. "customFilters true; 1 pax=true/37, 2 pax=false/0".
+local function busStopLoading(line)
+	local pax = passengerCargoId()
+	local cf = "?"
+	pcall(function()
+		cf = tostring(line.customFilters)
+	end)
+	local parts = {}
+	for i, st in ipairs(toList(line.stops)) do
+		local flag, len = "?", "?"
+		pcall(function()
+			local load = toList(st.stopConfig.load)
+			len = tostring(#load)
+			flag = tostring(load[(pax or 0) + 1])
+		end)
+		parts[#parts + 1] = string.format("%d pax=%s/%s", i, flag, len)
+	end
+	return "customFilters " .. cf .. "; " .. table.concat(parts, ", ")
+end
+
 -- Sort the player's own passenger lines (decided 2026-12-10):
 --   * tagged [Taxi]: left alone; their stops are skipped;
 --   * stopping at the stations of two or more hubs: a link between towns, left alone and tagged
@@ -4054,6 +4126,11 @@ local function sortPlayerBusLines(hubs, player, s)
 				end
 			end
 			local keep = true
+			if debugOn then
+				local lc = comp(l, CT().LINE)
+				log("your bus line %s '%s' stop loading: %s", tostring(l), tostring(name),
+					lc and busStopLoading(lc) or "unreadable")
+			end
 			if rules.isTaxiTagged(name) then
 				-- left alone
 			elseif nHit >= 2 then
@@ -4245,7 +4322,7 @@ local function findManagedBusLines(player, s)
 	end
 end
 
-local function createBusLine(wh, k, line, player, s, nStops)
+local function createBusLine(wh, k, line, player, s, nStops, needsFirstBus)
 	local name = rules.busLineName(wh.name, wh.id, k)
 	local hubKey, pk = tostring(wh.id), tostring(wh.id) .. "." .. tostring(k)
 	local ok, cmd = pcall(api.cmd.makeLineCreateCmd, name, busLineColor(), player, line)
@@ -4267,6 +4344,7 @@ local function createBusLine(wh, k, line, player, s, nStops)
 					hubName = rules.stripTag(wh.name),
 					stops = nStops,
 					kind = "bus",
+					needsFirstBus = needsFirstBus,
 				})
 			else
 				warn("created bus line '%s' but could not read its entity id; it is found again by its name", name)
@@ -4318,6 +4396,14 @@ local function processBusHub(wh, busHubs, roadStopIds, player, served, idx, opts
 		end
 	end
 	local have = s.busLines[hubKey] or {}
+	-- A new line needs its bus from the player only while none of the hub's lines has one.
+	local hubHasBus = false
+	for _, l in pairs(have) do
+		if #routeTrucks(l) > 0 then
+			hubHasBus = true
+			break
+		end
+	end
 	for k, slice in ipairs(slices) do
 		local desired = { { station = wh.busStation, isSource = true } }
 		local names = {}
@@ -4341,8 +4427,8 @@ local function processBusHub(wh, busHubs, roadStopIds, player, served, idx, opts
 				if s.busPending[pk] ~= nil then
 					log("'%s': bus line %d creation still pending; waiting", wh.name, k)
 				else
-					local line = buildLine(resolved, nil, nil, nil, true)
-					if line ~= nil and createBusLine(wh, k, line, player, s, #resolved - 1)
+					local line = buildLine(resolved, nil, nil, cargoListLength(player), true)
+					if line ~= nil and createBusLine(wh, k, line, player, s, #resolved - 1, not hubHasBus)
 						and (s.busLines[hubKey] == nil or s.busLines[hubKey][tostring(k)] == nil) then
 						s.busPending[pk] = now or 0
 						log("'%s': requested bus line %d: hub -> %s -> hub", wh.name, k, table.concat(names, " -> "))
@@ -4361,18 +4447,26 @@ local function processBusHub(wh, busHubs, roadStopIds, player, served, idx, opts
 							log("'%s': renamed bus line '%s' -> '%s'", wh.name, tostring(currentName), label)
 						end
 					end
-					local haveKeys = {}
+					local haveKeys, idle = {}, 0
 					for i, st in ipairs(toList(existing.stops)) do
 						haveKeys[i] = stopKeyFromStop(st)
+						local okL, yes = pcall(loadsAnything, st.stopConfig)
+						if okL and not yes then
+							idle = idle + 1
+						end
 					end
-					if rules.signature(haveKeys) == wantSig then
+					if debugOn then
+						log("'%s': bus line %d stop loading: %s", wh.name, k, busStopLoading(existing))
+					end
+					if rules.signature(haveKeys) == wantSig and idle == 0 then
 						log("'%s': bus line %d up to date (%d stops)", wh.name, k, #resolved)
 					else
-						local line = buildLine(resolved, existing, nil, nil, true)
+						local line = buildLine(resolved, existing, nil, cargoListLength(player), true)
 						if line ~= nil then
 							updateLine(lineEntity, line, currentName or label)
-							log("'%s': bus line %d updated (stops %d -> %d): hub -> %s -> hub", wh.name, k, #haveKeys,
-								#resolved, table.concat(names, " -> "))
+							log("'%s': bus line %d updated (stops %d -> %d%s): hub -> %s -> hub", wh.name, k, #haveKeys,
+								#resolved, idle > 0 and string.format(", %d stop(s) set to load passengers", idle) or "",
+								table.concat(names, " -> "))
 						end
 					end
 				end
@@ -4419,6 +4513,318 @@ local function manageBusLines(hubs, s, opts, now, player)
 end
 
 ---------------------------------------------------------------------------------------------------
+-- Bus handling (step 2, built 2026-12-10; rules decided with the user 2026-12-07/10, see TODO.md)
+--
+--   * first bus: the player puts it on one of a hub's lines; once one of the hub's lines has a bus,
+--     each of its lines without one gets an idle bus from a depot;
+--   * add one bus / send one back: rules.busAction, judged on the last 3 trips since the last change,
+--     after `truckWaitDays`, at most `maxTrucks` buses (the truck settings, shared);
+--   * never buys or sells; idle buses come from depots like trucks (tagged at once, others after
+--     `idleDays`), and the mod tags every bus it puts on a line.
+---------------------------------------------------------------------------------------------------
+
+-- Seats of a bus, from its model's load configs (passengers), else from the game's current
+-- capacity list (known only once it has carried someone). nil if neither reads.
+local function busSeats(v, tv)
+	local pax = passengerCargoId()
+	if pax == nil then
+		return nil
+	end
+	local seats = 0
+	pcall(function()
+		local rep = api.res.cargoTypeRep
+		for _, part in ipairs(toList(tv.transportVehicleConfig.vehicles)) do
+			local md = api.res.modelRep.get(part.part.modelId).metadata.transportVehicle
+			for _, comp_ in ipairs(toList(md.compartments)) do
+				local best = 0
+				for _, lc in ipairs(toList(comp_.loadConfigs)) do
+					local entry = lc.cargoEntry
+					if rep.hasCargoType(entry.cargoTypeSet, pax) and entry.capacity > best then
+						best = entry.capacity
+					end
+				end
+				seats = seats + best
+			end
+		end
+	end)
+	if seats > 0 then
+		return seats
+	end
+	local _, capList = vehicleCapacity(v)
+	local c = capList[pax + 1]
+	if type(c) == "number" and c > 0 then
+		return c
+	end
+	return nil
+end
+
+-- People waiting at all of a line's stops, or nil if unreadable.
+local function lineWaiting(line, pax)
+	local total, any = 0, false
+	local l = comp(line, CT().LINE)
+	for i = 1, l and #toList(l.stops) or 0 do
+		local ok, w = pcall(api.engine.system.simEntityAtTerminalSystem.getLineStopSimEntitiesCount, line, i - 1, pax)
+		if ok and type(w) == "number" then
+			total = total + w
+			any = true
+		end
+	end
+	return any and total or nil
+end
+
+local function busLineList(s)
+	local out = {}
+	for _, lines in pairs(s.busLines) do
+		for _, l in pairs(lines) do
+			out[#out + 1] = l
+		end
+	end
+	return out
+end
+
+-- Every call: follow each bus on the mod's bus lines stop by stop. A departure from the hub starts a
+-- trip; each departure adds a leg (riders on board / seats) and a reading of the people waiting on
+-- the line; the departure from the last stop finishes the trip. Returns true if the state changed.
+local function watchBusDepartures(s)
+	local pax = passengerCargoId()
+	if pax == nil then
+		return false
+	end
+	local changed, seen, runs = false, {}, {}
+	for _, line in ipairs(busLineList(s)) do
+		local lineKey = tostring(line)
+		local okV, vs = pcall(api.engine.system.transportVehicleSystem.getLineVehicles, line)
+		for _, v in ipairs((okV and vs ~= nil) and toList(vs) or {}) do
+			local tv = comp(v, CT().TRANSPORT_VEHICLE)
+			if tv ~= nil then
+				local key = tostring(v)
+				local times = {}
+				pcall(function()
+					for i, t in ipairs(toList(tv.lineStopDepartures)) do
+						times[i] = t
+					end
+				end)
+				local now = lineKey .. "|" .. #times .. "|" .. table.concat(times, ",")
+				local prev = s.busSeen[key]
+				seen[key] = now
+				local run = s.busRun[key]
+				if run ~= nil and (run.line ~= lineKey or run.stops ~= #times) then
+					run = nil -- moved to another line, or the line's stops changed: drop the trip
+				end
+				if prev ~= now then
+					changed = true
+				end
+				local pl, pn, pt = nil, nil, nil
+				if prev ~= nil then
+					pl, pn, pt = string.match(prev, "^([^|]*)|(%d+)|(.*)$")
+				end
+				if pl == lineKey and tonumber(pn) == #times and prev ~= now then
+					local old = {}
+					for t in string.gmatch(pt or "", "[^,]+") do
+						old[#old + 1] = tonumber(t)
+					end
+					-- Departures in stop order (a bus leaves one stop at a time; order by time to be safe).
+					local left = {}
+					for i, t in ipairs(times) do
+						if type(t) == "number" and t > 0 and old[i] ~= t then
+							left[#left + 1] = { i = i, t = t }
+						end
+					end
+					table.sort(left, function(a, b)
+						return a.t < b.t
+					end)
+					for _, d in ipairs(left) do
+						local okC, riders = pcall(api.engine.system.simEntityAtVehicleSystem.getVehicleSimEntitiesCountForCargoType,
+							v, pax)
+						local seats = busSeats(v, tv)
+						local waiting = lineWaiting(line, pax)
+						if d.i == 1 then
+							run = { line = lineKey, stops = #times, sum = 0, n = 0, wsum = 0, wn = 0 }
+						end
+						if run ~= nil and okC and type(riders) == "number" and seats ~= nil then
+							run.sum = run.sum + math.min(1, riders / seats)
+							run.n = run.n + 1
+							if waiting ~= nil then
+								run.wsum = run.wsum + waiting
+								run.wn = run.wn + 1
+							end
+						end
+						if debugOn then
+							log("bus leg: '%s' bus '%s' (%s) left stop %d of %d with %s of %s seat(s), %s waiting on the line; %s",
+								tostring(nameOf(line)), tostring(nameOf(v)), key, d.i, #times,
+								okC and tostring(riders) or "?", tostring(seats), tostring(waiting),
+								run ~= nil and string.format("trip leg %d", run.n) or "no trip under way (waiting to leave the hub)")
+						end
+						if run ~= nil and d.i == #times then
+							if run.n == #times then
+								local trip = { load = run.sum / run.n, wsum = run.wsum, wn = run.wn, vehicle = key }
+								local bt = s.busTrips[lineKey] or { recent = {} }
+								s.busTrips[lineKey] = bt
+								rules.addBusTrip(bt.recent, trip)
+								log("bus trip: '%s' bus '%s' (%s) finished a trip: %.0f%% full on average over %d leg(s), "
+									.. "%.1f waiting on the line on average", tostring(nameOf(line)), tostring(nameOf(v)), key,
+									trip.load * 100, run.n, run.wn > 0 and run.wsum / run.wn or 0)
+							else
+								log("bus trip: '%s' bus '%s' (%s): trip not counted, %d of %d legs read", tostring(nameOf(line)),
+									tostring(nameOf(v)), key, run.n, #times)
+							end
+							run = nil
+						end
+					end
+				end
+				runs[key] = run
+			end
+		end
+	end
+	s.busSeen = seen
+	s.busRun = runs
+	return changed
+end
+
+-- The hub's buses, lines without one, and the idle buses, then add / send back per line.
+local function manageBuses(hubs, s, opts, now, player)
+	local day = dayDuration()
+	if now == nil or day == nil then
+		warn("bus lines: game time unreadable; not managing buses")
+		return
+	end
+	-- Forget trips of lines that are no longer the mod's.
+	local isBusLine = {}
+	for _, l in ipairs(busLineList(s)) do
+		isBusLine[tostring(l)] = true
+	end
+	for k, _ in pairs(s.busTrips) do
+		if not isBusLine[k] then
+			s.busTrips[k] = nil
+		end
+	end
+
+	local pool = nil
+	local used = {}
+	-- Best idle bus for a line: tagged first, then nearest to the hub, then lowest id; it must reach
+	-- the line.
+	local function takeBus(wh, line)
+		if pool == nil then
+			pool = {}
+			for _, t in ipairs((idleTrucks(player, opts, s, now, day))) do
+				t.seats = busSeats(t.id, t.tv)
+				if t.seats ~= nil then
+					t.dist = t.pos and dist(t.pos, wh.busPos) or math.huge
+					pool[#pool + 1] = t
+				end
+			end
+			log("buses: %d idle bus(es) usable in depots", #pool)
+		end
+		local list = {}
+		for _, t in ipairs(pool) do
+			if not used[t.id] then
+				list[#list + 1] = { t = t, tagged = t.tagged, cargoTypes = 0, dist = t.pos and dist(t.pos, wh.busPos)
+					or math.huge, id = t.id }
+			end
+		end
+		table.sort(list, rules.truckBefore)
+		for _, c in ipairs(list) do
+			local problem, raw = reachProblem(c.t.id, line)
+			if problem == nil then
+				used[c.t.id] = true
+				return c.t, c.dist
+			end
+			log("buses: skipping bus '%s' (%s): cannot reach line %s (%s)", tostring(c.t.name), tostring(c.t.id),
+				tostring(line), raw)
+		end
+		return nil
+	end
+	local function addBus(wh, line, why)
+		local t, d = takeBus(wh, line)
+		if t == nil then
+			log("buses: '%s': %s, but no idle bus in your depots can reach it", tostring(nameOf(line)), why)
+			return false
+		end
+		log("buses: '%s': %s -> adding bus '%s' (%s, %d seats, %.0f m away)", tostring(nameOf(line)), why,
+			tostring(t.name), tostring(t.id), t.seats, d)
+		if not sendLogged("put a bus on the line", api.cmd.makeVehicleSetLineCmd(t.id, line, 0)) then
+			return false
+		end
+		if t.tv.userStopped then
+			sendLogged("start the bus", api.cmd.makeVehicleSetStoppedByUserCmd(t.id, false))
+		end
+		if not t.tagged then
+			sendLogged("tag the bus", api.cmd.makeEntitySetNameCmd(t.id, rules.tagTruckName(t.name)))
+		end
+		return true
+	end
+	local function changed(lineKey)
+		s.busTrips[lineKey] = { recent = {}, lastChange = now }
+	end
+
+	for _, wh in ipairs(hubs) do
+		local lines = wh.busStation and s.busLines[tostring(wh.id)] or nil
+		if lines ~= nil then
+			local info, anyBus = {}, false
+			for k, l in pairs(lines) do
+				local buses = routeTrucks(l)
+				info[#info + 1] = { k = tonumber(k) or 0, line = l, buses = buses }
+				if #buses > 0 then
+					anyBus = true
+				end
+			end
+			table.sort(info, function(a, b)
+				return a.k < b.k
+			end)
+			for _, li in ipairs(info) do
+				local l, lineKey = li.line, tostring(li.line)
+				local bt = s.busTrips[lineKey]
+				if bt == nil then
+					bt = { recent = {} }
+					s.busTrips[lineKey] = bt
+				end
+				-- First sight of the line (the watcher may have started its trips): start the wait now.
+				bt.lastChange = bt.lastChange or now
+				if #li.buses == 0 then
+					if anyBus then
+						if addBus(wh, l, "no bus yet, and another of the hub's lines has one") then
+							changed(lineKey)
+						end
+					else
+						log("buses: '%s': no bus yet; put the first bus on one of '%s''s lines by hand", tostring(nameOf(l)),
+							wh.name)
+					end
+				else
+					local seats, nSeats = 0, 0
+					for _, v in ipairs(li.buses) do
+						local tv = comp(v, CT().TRANSPORT_VEHICLE)
+						local n = tv and busSeats(v, tv) or nil
+						if n ~= nil then
+							seats, nSeats = seats + n, nSeats + 1
+						end
+					end
+					local avgSeats = nSeats > 0 and seats / nSeats or nil
+					local action, why = rules.busAction(#li.buses, opts.maxTrucks, bt.recent, opts.busAddAt,
+						opts.busBackBelow, avgSeats)
+					local waitLeft = opts.truckWaitDays - (now - (bt.lastChange or now)) / day
+					local waitText = waitLeft > 0 and string.format(" (waiting %.0f more day(s), nothing done)", waitLeft) or ""
+					if action == "remove" and waitLeft <= 0 then
+						local victim = li.buses[#li.buses]
+						log("buses: '%s': %s -> sending bus '%s' (%s) to the nearest depot", tostring(nameOf(l)), why,
+							tostring(nameOf(victim)), tostring(victim))
+						if sendLogged("send a bus back", api.cmd.makeVehicleSendToDepotCmd(victim, false)) then
+							changed(lineKey)
+						end
+					elseif action == "add" and waitLeft <= 0 then
+						if addBus(wh, l, why) then
+							changed(lineKey)
+						end
+					else
+						log("buses: '%s': %d bus(es), %s%s", tostring(nameOf(l)), #li.buses,
+							action and ("would " .. action .. ": " .. why) or ("no change: " .. why), action and waitText or "")
+					end
+				end
+			end
+		end
+	end
+end
+
+---------------------------------------------------------------------------------------------------
 -- Game script entry points
 ---------------------------------------------------------------------------------------------------
 
@@ -4451,6 +4857,12 @@ function M.postUpdate(_userParams, state, dt, _updateResult)
 			if not okW then
 				warn("could not check truck departures: %s", tostring(changed))
 			elseif changed then
+				state:set(s)
+			end
+			local okB, busChanged = pcall(watchBusDepartures, s)
+			if not okB then
+				warn("could not check bus departures: %s", tostring(busChanged))
+			elseif busChanged then
 				state:set(s)
 			end
 			if debugOn then
@@ -4515,6 +4927,10 @@ function M.postUpdate(_userParams, state, dt, _updateResult)
 			local okB, errB = pcall(manageBusLines, warehouses, s, opts, now, player)
 			if not okB then
 				warn("could not manage bus lines: %s", tostring(errB))
+			end
+			local okU, errU = pcall(manageBuses, warehouses, s, opts, now, player)
+			if not okU then
+				warn("could not manage buses: %s", tostring(errU))
 			end
 			if debugOn then
 				local okP, errP = pcall(logPassengerLines, s, player)
