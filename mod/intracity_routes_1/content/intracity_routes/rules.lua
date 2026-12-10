@@ -34,6 +34,10 @@ M.OPTIONS = {
 	idleDays = { "ir_idle_days", { 3, 7, 14, 30 }, 2 },
 	-- Bus lines: the most stops on one line, the hub not counted (decided 2026-12-10, default 5).
 	busMaxStops = { "ir_bus_max_stops", { 2, 3, 4, 5, 6, 7, 8, 9, 10 }, 4 },
+	-- Bus lines: the most buses the mod keeps on one line (split from the truck setting 2026-12-10).
+	maxBuses = { "ir_max_buses", { 1, 2, 3, 5, 10, 15, 20 }, 5 },
+	-- Bus lines: days to wait after a bus was added or sent back before the line is judged again.
+	busWaitDays = { "ir_bus_wait", { 14, 30, 60, 90 }, 2 },
 }
 
 -- 1%..100% as fractions, for the two bus sliders (decided 2026-12-07: 1% steps; the slider's page

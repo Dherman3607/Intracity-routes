@@ -242,6 +242,18 @@
   most buses per line (max trucks setting), the depot rules (tagged at once, others after the idle
   days; buses the mod adds are tagged [Hub]). First bus: a line without a bus gets one only when
   another line of the same hub has a bus. Seats come from the bus model's load configs.
+  **Built 2026-12-10 (user request), confirmed in-game 2026-12-10:** buses have their own settings,
+  "Maximum buses per bus line" (default 10) and "Wait after adding or removing a bus" (default 1
+  month), no longer the truck ones. Takeover: a bus hub without bus lines takes over the bus lines
+  of a hub that is gone or untagged (first stop at one of its stations, then same name, then a stop
+  in range); buses and trips stay; lines still named with the old id are renamed.
+  Test: rebuild or re-tag a hub station so it gets a new station group (or untag the old one and
+  tag a station next to it), refresh, look for "takes over N bus line(s)".
+  Result: both settings show in the mod menu (user). '[hub]Lower Clinton Station' adopted
+  'Bus Passengers-Cli-LO-1' as #117063.1; after the tag moved back to Clinton Station Transfer,
+  "hub #71664 takes over 1 bus line(s) of #117063 (its lines stop within the hub's radius)", the
+  line was renamed to #71664.1 and kept its bus. Ash Street left the line (outside 500 m of the
+  new hub). The startup "settings:" log line does not list the bus settings yet.
   Step 2 test (2026-12-10, 3 game months + more): trip tracking works (a 3-stop loop with one bus
   takes about a month; Clinton 41%, 26%, 23%, Cave Spring 23%, ...; 2-4 waiting); "no change: not
   every trip at least 80%" as expected. Send back confirmed: the user put a second bus on Clinton,

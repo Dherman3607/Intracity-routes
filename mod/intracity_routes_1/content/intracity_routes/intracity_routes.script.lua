@@ -4481,6 +4481,103 @@ local function processBusHub(wh, busHubs, roadStopIds, player, served, idx, opts
 	end
 end
 
+-- A bus hub without bus lines takes over the bus lines of a hub that is gone or no longer tagged,
+-- e.g. a hub station that was moved or rebuilt (a new station group id), as the truck routes do
+-- (takeOverLines; decided 2026-12-10). The lines keep their buses and trip history (s.busTrips is
+-- keyed by line). An old hub's lines are matched, in this order, by a line starting at one of the
+-- new hub's stations, by the same hub name, or by a stop within the new hub's radius.
+local function takeOverBusLines(hubs, busHubs, s)
+	local live = {}
+	for _, wh in ipairs(hubs) do
+		live[tostring(wh.id)] = true
+	end
+	local orphans = {}
+	for oldKey, lines in pairs(s.busLines) do
+		if not live[oldKey] then
+			local list = {}
+			for k, l in pairs(lines) do
+				list[#list + 1] = { k = k, line = l, name = nameOf(l), stations = lineStations(l) }
+			end
+			orphans[#orphans + 1] = { key = oldKey, lines = list }
+		end
+	end
+	if #orphans == 0 then
+		return
+	end
+	table.sort(orphans, function(a, b)
+		return a.key < b.key
+	end)
+	local function matches(wh, o)
+		local own = {}
+		for _, st in ipairs(wh.stations) do
+			own[st] = true
+		end
+		local want = string.lower(rules.stripTag(wh.name))
+		local byName, byRange = false, false
+		for _, li in ipairs(o.lines) do
+			if li.stations[1] ~= nil and own[li.stations[1]] then
+				return 1, "a line starts at this hub's station"
+			end
+			if want ~= "" and string.find(string.lower(li.name or ""), want, 1, true) ~= nil then
+				byName = true
+			end
+			for _, st in ipairs(li.stations) do
+				local p = stationPos(st)
+				if p ~= nil and dist(p, wh.busPos) <= wh.radius then
+					byRange = true
+				end
+			end
+		end
+		if byName then
+			return 2, "same hub name"
+		end
+		if byRange then
+			return 3, "its lines stop within the hub's radius"
+		end
+		return nil
+	end
+	for pass = 1, 3 do
+		for _, wh in ipairs(busHubs) do
+			local newKey = tostring(wh.id)
+			if s.busLines[newKey] == nil then
+				for i, o in ipairs(orphans) do
+					local rank, why = matches(wh, o)
+					if rank ~= nil and rank <= pass then
+						table.remove(orphans, i)
+						s.busLines[newKey] = s.busLines[o.key]
+						s.busLines[o.key] = nil
+						for pk, t in pairs(s.busPending) do
+							local k = string.match(pk, "^" .. o.key .. "%.(%d+)$")
+							if k ~= nil then
+								s.busPending[pk] = nil
+								s.busPending[newKey .. "." .. k] = t
+							end
+						end
+						log("'%s': hub #%s takes over %d bus line(s) of #%s (%s); their buses and trips stay", wh.name,
+							newKey, #o.lines, o.key, why)
+						-- Rename lines still carrying the old hub id; a name the player chose is left alone.
+						for _, li in ipairs(o.lines) do
+							local oldId = rules.parseBusLineName(li.name)
+							if tostring(oldId) == o.key then
+								local newName = rules.busLineName(wh.name, wh.id, tonumber(li.k) or 0)
+								local okCmd, cmd = pcall(api.cmd.makeEntitySetNameCmd, li.line, newName)
+								if okCmd and cmd ~= nil and send(cmd, function() end) then
+									log("'%s': renamed bus line '%s' -> '%s'", wh.name, tostring(li.name), newName)
+								end
+							end
+						end
+						break
+					end
+				end
+			end
+		end
+	end
+	for _, o in ipairs(orphans) do
+		log("%d bus line(s) of hub #%s have no hub; not managed (tag a station near them [Hub] to take them over)",
+			#o.lines, o.key)
+	end
+end
+
 local function manageBusLines(hubs, s, opts, now, player)
 	local roadStopIds = roadStopSet()
 	if roadStopIds == nil then
@@ -4497,6 +4594,10 @@ local function manageBusLines(hubs, s, opts, now, player)
 		else
 			log("'%s': no bus terminal at this hub; no bus lines", wh.name)
 		end
+	end
+	local okT, errT = pcall(takeOverBusLines, hubs, busHubs, s)
+	if not okT then
+		warn("could not match bus lines to hubs: %s", tostring(errT))
 	end
 	if #busHubs == 0 then
 		return
@@ -4518,7 +4619,7 @@ end
 --   * first bus: the player puts it on one of a hub's lines; once one of the hub's lines has a bus,
 --     each of its lines without one gets an idle bus from a depot;
 --   * add one bus / send one back: rules.busAction, judged on the last 3 trips since the last change,
---     after `truckWaitDays`, at most `maxTrucks` buses (the truck settings, shared);
+--     after `busWaitDays`, at most `maxBuses` buses (own settings since 2026-12-10);
 --   * never buys or sells; idle buses come from depots like trucks (tagged at once, others after
 --     `idleDays`), and the mod tags every bus it puts on a line.
 ---------------------------------------------------------------------------------------------------
@@ -4799,9 +4900,9 @@ local function manageBuses(hubs, s, opts, now, player)
 						end
 					end
 					local avgSeats = nSeats > 0 and seats / nSeats or nil
-					local action, why = rules.busAction(#li.buses, opts.maxTrucks, bt.recent, opts.busAddAt,
+					local action, why = rules.busAction(#li.buses, opts.maxBuses, bt.recent, opts.busAddAt,
 						opts.busBackBelow, avgSeats)
-					local waitLeft = opts.truckWaitDays - (now - (bt.lastChange or now)) / day
+					local waitLeft = opts.busWaitDays - (now - (bt.lastChange or now)) / day
 					local waitText = waitLeft > 0 and string.format(" (waiting %.0f more day(s), nothing done)", waitLeft) or ""
 					if action == "remove" and waitLeft <= 0 then
 						local victim = li.buses[#li.buses]

@@ -143,6 +143,26 @@
       "yearTo": 0
     },
     {
+      "key": "ir_max_buses",
+      "name": "Maximum buses per bus line",
+      "tooltip": "The mod adds idle buses from your depots to a busy bus line until it has this many. A line always keeps at least 1 bus.",
+      "uiType": "ComboBox",
+      "values": ["1", "2", "3", "5", "10", "15", "20"],
+      "defaultIndex": 4,
+      "yearFrom": 0,
+      "yearTo": 0
+    },
+    {
+      "key": "ir_bus_wait",
+      "name": "Wait after adding or removing a bus",
+      "tooltip": "After the mod adds a bus to a line or sends one back to a depot, it waits this long before judging the line again.",
+      "uiType": "ComboBox",
+      "values": ["2 weeks", "1 month", "2 months", "3 months"],
+      "defaultIndex": 1,
+      "yearFrom": 0,
+      "yearTo": 0
+    },
+    {
       "key": "ir_bus_add",
       "name": "Add a bus at average load",
       "tooltip": "A bus line gets one more idle bus from your depots when each of its last 3 trips averaged at least this full (every leg counted the same) and at least one bus's worth of seats are waiting along the line. Page up/down or clicking the track moves 10%.",
