@@ -14,11 +14,20 @@ local M = {}
 M.useDataState = function(params)
 	params = params or {}
 	local stops = tonumber(params.stops) or 0
-	local gui = {
-		title = "Intracity route created",
+	local description
+	if params.kind == "bus" then
+		-- Bus handling is not built yet (2026-12-10): every line needs its bus from the player for now.
+		description = string.format("%s now has the bus line \"%s\" with %d stop%s. Assign a bus to it to "
+			.. "start service.", tostring(params.hubName or "A hub"), tostring(params.lineName or "?"), stops,
+			stops == 1 and "" or "s")
+	else
 		description = string.format("%s now has the line \"%s\" with %d road stop%s. Assign trucks to it to "
 			.. "start deliveries.", tostring(params.hubName or "A hub"),
-			tostring(params.lineName or "?"), stops, stops == 1 and "" or "s"),
+			tostring(params.lineName or "?"), stops, stops == 1 and "" or "s")
+	end
+	local gui = {
+		title = params.kind == "bus" and "Intracity bus line created" or "Intracity route created",
+		description = description,
 		icon = ICON,
 	}
 	if params.entity ~= nil then

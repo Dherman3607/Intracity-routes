@@ -301,6 +301,14 @@ local function readState(state)
 	s.lastDeparture = s.lastDeparture or {}
 	-- tostring(vehicle id) -> "<stop count>:<departure time>" at the route's last stop (trip finished)
 	s.lastReturn = s.lastReturn or {}
+	-- Passenger log test: line id text -> name of the player's passenger lines being watched, and
+	-- tostring(vehicle id) -> its stop departure times joined by commas.
+	s.paxLines = s.paxLines or {}
+	s.paxSeen = s.paxSeen or {}
+	-- Bus lines: tostring(hub id) -> { tostring(slice number) -> line entity }, and
+	-- "<hub id>.<slice>" -> game time a line creation was requested.
+	s.busLines = s.busLines or {}
+	s.busPending = s.busPending or {}
 	-- tostring(warehouse id) -> { lastChange = game time }: when the mod last added or removed a
 	-- truck on the route (or first saw the route)
 	s.fleet = s.fleet or {}
@@ -402,9 +410,9 @@ end
 -- Whether trucks can use a terminal: true, false, or nil if its transport modes are unreadable.
 -- Terminal.transportModes is { TransportMode = boolean } in the API docs; read it by enum key, by
 -- enum key + 1 (in case it arrives as a 1-based list) and by pairs, whichever works.
-local function terminalTakesTrucks(t)
+local function terminalTakesMode(t, modeName)
 	local okE, truck = pcall(function()
-		return api.type.enum.TransportMode.TRUCK
+		return api.type.enum.TransportMode[modeName]
 	end)
 	if not okE then
 		truck = nil
@@ -435,6 +443,56 @@ local function terminalTakesTrucks(t)
 		end
 	end)
 	return result
+end
+
+local function terminalTakesTrucks(t)
+	return terminalTakesMode(t, "TRUCK")
+end
+
+-- Whether a station has a terminal where buses pick up passengers: true, false, or nil (transport
+-- modes unreadable). Terminal.passengersLoad and transportModes are in the game's api/type.d.tl.
+-- Road stops report no transport modes at all (bus=false truck=false, seen in-game 2026-12-10), so
+-- for them (roadStop = true) a terminal that loads passengers is enough.
+local function isBusStation(station, roadStop)
+	local unknown = false
+	for _, t in ipairs(terminalsOf(station)) do
+		local okP, paxLoad = pcall(function()
+			return t.passengersLoad
+		end)
+		if okP and paxLoad == true then
+			if roadStop then
+				return true
+			end
+			local bus = terminalTakesMode(t, "BUS")
+			if bus == true then
+				return true
+			elseif bus == nil then
+				unknown = true
+			end
+		end
+	end
+	if unknown then
+		return nil
+	end
+	return false
+end
+
+-- Debug text: each terminal's passenger/cargo flags and bus/truck modes, e.g.
+-- "t1 pL=true pU=true cL=false cU=false bus=true truck=false".
+local function terminalFlags(station)
+	local parts = {}
+	for i, t in ipairs(terminalsOf(station)) do
+		local function f(field)
+			local ok, v = pcall(function()
+				return t[field]
+			end)
+			return ok and tostring(v) or "?"
+		end
+		parts[#parts + 1] = string.format("t%d pL=%s pU=%s cL=%s cU=%s bus=%s truck=%s", i, f("passengersLoad"),
+			f("passengersUnload"), f("cargoLoad"), f("cargoUnload"), tostring(terminalTakesMode(t, "BUS")),
+			tostring(terminalTakesMode(t, "TRUCK")))
+	end
+	return #parts > 0 and table.concat(parts, "; ") or "no terminals readable"
 end
 
 -- Whether a station is a truck station that can unload cargo: true, false, or nil (unknown), plus
@@ -659,8 +717,8 @@ local function indexInGroup(group, station)
 	return 0
 end
 
-local function pickTerminal(station, wantLoad)
-	local flag = wantLoad and "cargoLoad" or "cargoUnload"
+local function pickTerminal(station, wantLoad, pax)
+	local flag = pax and "passengersLoad" or wantLoad and "cargoLoad" or "cargoUnload"
 	for i, t in ipairs(terminalsOf(station)) do
 		local ok, v = pcall(function()
 			return t[flag]
@@ -1601,7 +1659,7 @@ end
 -- `listLen`: every stop gets a stop config with per-cargo lists of this length (all off), unless
 -- it already has one of that length. Hand-made lines have full-length lists on every stop, even
 -- stops that load nothing; Stop.new() does not, and ticking cargo on such a stop crashed the game.
-local function buildLine(resolved, existing, sourceConfig, listLen)
+local function buildLine(resolved, existing, sourceConfig, listLen, pax)
 	local okNew, line = pcall(api.type.Line.new)
 	if not okNew or line == nil then
 		warn("api.type.Line.new failed")
@@ -1609,10 +1667,14 @@ local function buildLine(resolved, existing, sourceConfig, listLen)
 	end
 	-- Hand-made cargo lines have customFilters = true; a line with it false crashed the game
 	-- ("internal error") as soon as cargo loading was ticked, by the mod or by hand in the line
-	-- window (confirmed by comparing lines in-game, 2026-11-30).
-	local okCF, errCF = pcall(function()
-		line.customFilters = true
-	end)
+	-- window (confirmed by comparing lines in-game, 2026-11-30). Bus lines (pax) tick no cargo and
+	-- keep the game's defaults.
+	local okCF, errCF = true, nil
+	if not pax then
+		okCF, errCF = pcall(function()
+			line.customFilters = true
+		end)
+	end
 	if not okCF then
 		warn("could not set customFilters on line: %s", tostring(errCF))
 		return nil
@@ -1639,7 +1701,7 @@ local function buildLine(resolved, existing, sourceConfig, listLen)
 		local okSet = pcall(function()
 			stop.stationGroup = r.group
 			stop.station = r.index
-			stop.terminal = pickTerminal(r.station, r.isSource)
+			stop.terminal = pickTerminal(r.station, r.isSource, pax)
 		end)
 		-- Match stops of hand-made lines (Stop.new() defaults this to 60; the game uses 30).
 		pcall(function()
@@ -3779,6 +3841,584 @@ local function manageTrucks(warehouses, managed, s, opts, now, player)
 end
 
 ---------------------------------------------------------------------------------------------------
+-- Passenger log test (log only: reads, changes nothing in the game)
+--
+-- First step of passenger routes (decided with the user 2026-12-07: several short lines per hub,
+-- passenger stations first, stops the player's own lines serve are skipped, and the rules for adding
+-- or removing buses are chosen from what this test shows). It watches the player's own passenger
+-- lines, never the mod's, and logs only when debugging is on:
+--   * at each refresh, per line: buses, riders using the line, the line's used / total capacity and
+--     the people waiting at each stop;
+--   * each time a bus leaves a stop: the riders on board (the load on the next leg).
+---------------------------------------------------------------------------------------------------
+
+local function passengerCargoId()
+	local ok, pax = pcall(api.res.cargoTypeRep.getPassengerCargoTypeId)
+	if ok and type(pax) == "number" then
+		return pax
+	end
+	return nil
+end
+
+-- True if the line carries passengers, false if not, nil if the game helper failed.
+local function isPassengerLine(line)
+	local ok, yes = pcall(api.engine.util.line.filterLineCapacity, false, true, line)
+	if not ok then
+		return nil
+	end
+	return yes == true
+end
+
+-- Refresh: pick the player's passenger lines (not the mod's own) and log a summary of each. The
+-- chosen lines are kept in s.paxLines (line id text -> line name) for the departure watcher.
+local function logPassengerLines(s, player)
+	local pax = passengerCargoId()
+	local okL, lines = pcall(api.engine.system.lineSystem.getLinesForPlayer, player)
+	if pax == nil or not okL or lines == nil then
+		warn("passenger test: could not read the passenger cargo id or the player's lines")
+		return
+	end
+	local mine = {}
+	for _, l in pairs(s.lines) do
+		mine[l] = true
+	end
+	for _, busLines in pairs(s.busLines) do
+		for _, l in pairs(busLines) do
+			mine[l] = true
+		end
+	end
+	local chosen, unreadable = {}, 0
+	for _, l in ipairs(toList(lines)) do
+		if not mine[l] then
+			local yes = isPassengerLine(l)
+			if yes == nil then
+				unreadable = unreadable + 1
+			elseif yes then
+				chosen[tostring(l)] = tostring(nameOf(l) or l)
+			end
+		end
+	end
+	s.paxLines = chosen
+	local n = 0
+	for key, name in pairs(chosen) do
+		n = n + 1
+		local l = tonumber(key)
+		local okV, vs = pcall(api.engine.system.transportVehicleSystem.getLineVehicles, l)
+		local buses = (okV and vs ~= nil) and #toList(vs) or -1
+		local okR, riders = pcall(api.engine.system.simPersonSystem.getSimPersonsForLine, l)
+		local riderCount = (okR and riders ~= nil) and #toList(riders) or -1
+		-- getLineCapacityUsages returns a 1-based list with index = cargo id + 1, like the stop cargo
+		-- lists (seen in test 2, 2026-12-07: passengers, id 0, at index 1, "7/13"). The current load
+		-- setup (false) is what the buses carry now.
+		local usage = "unreadable"
+		pcall(function()
+			local u = toList(api.engine.util.line.getLineCapacityUsages(l, false))[pax + 1]
+			if u ~= nil then
+				usage = string.format("%s / %s", tostring(u.used), tostring(u.capacity))
+			end
+		end)
+		local waiting, total = {}, 0
+		for i, st in ipairs(lineStations(l)) do
+			local okW, w = pcall(api.engine.system.simEntityAtTerminalSystem.getLineStopSimEntitiesCount, l, i - 1, pax)
+			local count = (okW and type(w) == "number") and w or nil
+			if count ~= nil then
+				total = total + count
+			end
+			waiting[#waiting + 1] = string.format("%d '%s' %s", i, stationLabel(st), count and tostring(count) or "?")
+		end
+		log("passenger test: line %s '%s': %d bus(es), %d rider(s) using it, capacity used %s, %d waiting: %s",
+			key, name, buses, riderCount, usage, total, #waiting > 0 and table.concat(waiting, ", ") or "no stops read")
+	end
+	log("passenger test: %d passenger line(s) of yours watched%s", n,
+		unreadable > 0 and string.format(" (%d line(s) could not be checked)", unreadable) or "")
+end
+
+-- Every call: when a bus on a watched line leaves a stop, log the riders on board. The last seen
+-- departure times per bus are kept in the saved state (s.paxSeen), as for trucks.
+local function watchPassengerDepartures(s)
+	local pax = passengerCargoId()
+	if pax == nil or s.paxLines == nil then
+		return false
+	end
+	local changed, seen = false, {}
+	for key, name in pairs(s.paxLines) do
+		local l = tonumber(key)
+		local okV, vs = pcall(api.engine.system.transportVehicleSystem.getLineVehicles, l)
+		if okV and vs ~= nil then
+			local stations = nil
+			for _, v in ipairs(toList(vs)) do
+				local tv = comp(v, CT().TRANSPORT_VEHICLE)
+				if tv ~= nil then
+					local times = {}
+					pcall(function()
+						for i, t in ipairs(toList(tv.lineStopDepartures)) do
+							times[i] = t
+						end
+					end)
+					local prev = s.paxSeen[tostring(v)]
+					local now = table.concat(times, ",")
+					seen[tostring(v)] = now
+					if prev ~= now then
+						changed = true
+					end
+					if prev ~= nil and prev ~= now then
+						local old = {}
+						for t in string.gmatch(prev, "[^,]+") do
+							old[#old + 1] = tonumber(t)
+						end
+						for i, t in ipairs(times) do
+							if type(t) == "number" and t > 0 and old[i] ~= t then
+								stations = stations or lineStations(l)
+								local okC, riders = pcall(
+									api.engine.system.simEntityAtVehicleSystem.getVehicleSimEntitiesCountForCargoType, v, pax)
+								local _, _, capText = vehicleCapacity(v)
+								log("passenger test: '%s' bus '%s' (%s) left stop %d '%s' with %s rider(s) (capacities %s)",
+									name, tostring(nameOf(v) or v), tostring(v), i,
+									stations[i] and stationLabel(stations[i]) or "?",
+									(okC and type(riders) == "number") and tostring(riders) or "?", capText)
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	s.paxSeen = seen
+	return changed
+end
+
+---------------------------------------------------------------------------------------------------
+-- Bus lines (built 2026-12-10; decided with the user, see TODO.md "Passenger routes")
+--
+-- A hub with a bus terminal gets several short loop lines: hub -> stops -> hub. Its stops are the
+-- player's bus stations in range first, then road stops for the town buildings those miss. Stops
+-- one of the player's own passenger lines serves are skipped, and a stop in reach of several hubs
+-- belongs to the nearest one. The stops are cut into pie slices by direction (rules.sliceStops),
+-- one line per slice. This part builds and updates the lines only; buses are not managed yet.
+---------------------------------------------------------------------------------------------------
+
+-- The hub station buses load at: one of the hub's stations with a bus passenger terminal (a known
+-- one before one whose transport modes are unreadable), or nil.
+local function busHubStation(wh)
+	local maybe = nil
+	for _, st in ipairs(wh.stations) do
+		local bus = isBusStation(st)
+		if bus == true then
+			return st
+		elseif bus == nil and maybe == nil then
+			maybe = st
+		end
+	end
+	return maybe
+end
+
+-- Sort the player's own passenger lines (decided 2026-12-10):
+--   * tagged [Taxi]: left alone; their stops are skipped;
+--   * stopping at the stations of two or more hubs: a link between towns, left alone and tagged
+--     [Taxi] by the mod so the player sees it;
+--   * stopping at one hub's station: adopted by that hub (its stops join the hub's pool and it
+--     becomes one of the hub's slice lines, keeping its buses);
+--   * any other: left alone; their stops are skipped.
+-- Returns served (station set to skip) and adopt (hub id -> list of line entities, by id).
+local function sortPlayerBusLines(hubs, player, s)
+	local mine = {}
+	for _, l in pairs(s.lines) do
+		mine[l] = true
+	end
+	for _, lines in pairs(s.busLines) do
+		for _, l in pairs(lines) do
+			mine[l] = true
+		end
+	end
+	local hubOf = {}
+	for _, wh in ipairs(hubs) do
+		for _, st in ipairs(wh.stations) do
+			hubOf[st] = wh
+		end
+	end
+	local served, adopt = {}, {}
+	local ok, lines = pcall(api.engine.system.lineSystem.getLinesForPlayer, player)
+	for _, l in ipairs((ok and lines ~= nil) and toList(lines) or {}) do
+		if not mine[l] and isPassengerLine(l) == true then
+			local name = nameOf(l)
+			local stations = lineStations(l)
+			local hit, nHit = {}, 0
+			---@type table|nil
+			local theHub = nil
+			for _, st in ipairs(stations) do
+				local h = hubOf[st]
+				if h ~= nil and not hit[h.id] then
+					hit[h.id] = true
+					nHit = nHit + 1
+					theHub = h
+				end
+			end
+			local keep = true
+			if rules.isTaxiTagged(name) then
+				-- left alone
+			elseif nHit >= 2 then
+				local newName = rules.taxiName(name)
+				local okCmd, cmd = pcall(api.cmd.makeEntitySetNameCmd, l, newName)
+				if okCmd and cmd ~= nil and send(cmd, function() end) then
+					log("line %s '%s' stops at %d hubs: left alone, renamed '%s'", tostring(l), tostring(name), nHit,
+						newName)
+				else
+					warn("could not tag line %s '%s' [Taxi]", tostring(l), tostring(name))
+				end
+			elseif nHit == 1 and theHub ~= nil and theHub.busStation ~= nil then
+				local key = tostring(theHub.id)
+				adopt[key] = adopt[key] or {}
+				adopt[key][#adopt[key] + 1] = l
+				keep = false
+			end
+			if keep then
+				for _, st in ipairs(stations) do
+					served[st] = true
+				end
+			end
+		end
+	end
+	for _, list in pairs(adopt) do
+		table.sort(list)
+	end
+	return served, adopt
+end
+
+-- Town buildings (ids) in a station's passenger catchment.
+local function townBuildingsReached(station, idx)
+	local out, n = {}, 0
+	local ok, list = pcall(api.engine.system.catchmentAreaSystem.getStationCatchables, station, false)
+	for _, e in ipairs((ok and list ~= nil) and toList(list) or {}) do
+		local info = idx[e]
+		if info ~= nil and not out[info.building] then
+			out[info.building] = true
+			n = n + 1
+		end
+	end
+	return out, n
+end
+
+-- The bus hub nearest to a point (ties: lower id).
+local function nearestBusHub(p, busHubs)
+	local best, bestD = nil, math.huge
+	for _, h in ipairs(busHubs) do
+		local d = dist(p, h.busPos)
+		if d <= h.radius and (d < bestD or (d == bestD and best ~= nil and h.id < best.id)) then
+			best, bestD = h, d
+		end
+	end
+	return best
+end
+
+-- The stops of one bus hub: { id, x, y }, bus stations first, then the road stops that reach at
+-- least `minNew` (at least 1) town buildings no chosen stop or the hub reaches, most new first.
+local function findBusStops(wh, busHubs, roadStopIds, player, served, idx, opts)
+	local center, radius = wh.busPos, wh.radius
+	local own = {}
+	for _, st in ipairs(wh.stations) do
+		own[st] = true
+	end
+	local stations, roads = {}, {}
+	local nServed, nOther = 0, 0
+	if debugOn then
+		log("'%s': bus hub station %s '%s': %s", wh.name, tostring(wh.busStation), stationLabel(wh.busStation),
+			terminalFlags(wh.busStation))
+	end
+	for _, st in ipairs(entitiesInCircle(center, radius, CT().STATION)) do
+		if debugOn and not own[st] then
+			local p = stationPos(st)
+			log("'%s': in range: station %s '%s'%s, %s, %s: %s", wh.name, tostring(st), stationLabel(st),
+				roadStopIds[st] and " (road stop)" or "", isMine(st, player) and "yours" or "not yours",
+				p and string.format("%.0f m", dist(p, center)) or "position unreadable", terminalFlags(st))
+		end
+		if not own[st] and isMine(st, player) then
+			local p = stationPos(st)
+			if p ~= nil and dist(p, center) <= radius and isBusStation(st, roadStopIds[st] == true) ~= false then
+				if served[st] then
+					nServed = nServed + 1
+				elseif nearestBusHub(p, busHubs) ~= wh then
+					nOther = nOther + 1
+				else
+					local rec = { id = st, x = p.x, y = p.y }
+					if roadStopIds[st] then
+						roads[#roads + 1] = rec
+					else
+						stations[#stations + 1] = rec
+						log("'%s': bus station %s '%s' used", wh.name, tostring(st), stationLabel(st))
+					end
+				end
+			end
+		end
+	end
+	if nServed > 0 or nOther > 0 then
+		log("'%s': %d passenger stop(s) in range skipped: %d served by your own lines, %d nearer another hub",
+			wh.name, nServed + nOther, nServed, nOther)
+	end
+	-- Road stops only for the gaps the hub and the bus stations leave.
+	local covered = townBuildingsReached(wh.busStation, idx)
+	for _, p in ipairs(stations) do
+		for b, _ in pairs(townBuildingsReached(p.id, idx)) do
+			covered[b] = true
+		end
+	end
+	local need = math.max(1, opts.minNew or 1)
+	for _, p in ipairs(roads) do
+		p.reach = townBuildingsReached(p.id, idx)
+		p.d = dist(p, center)
+	end
+	local chosen = {}
+	for i, p in ipairs(stations) do
+		chosen[i] = p
+	end
+	while #roads > 0 do
+		local bi, bn = nil, -1
+		for i, p in ipairs(roads) do
+			local n = 0
+			for b, _ in pairs(p.reach) do
+				if not covered[b] then
+					n = n + 1
+				end
+			end
+			p.new = n
+			if n > bn or (n == bn and (p.d < roads[bi].d or (p.d == roads[bi].d and p.id < roads[bi].id))) then
+				bi, bn = i, n
+			end
+		end
+		if bn < need then
+			for _, p in ipairs(roads) do
+				log("'%s': road stop %s '%s' not used: reaches %d building(s) no other stop reaches (needs %d)",
+					wh.name, tostring(p.id), stationLabel(p.id), p.new, need)
+			end
+			break
+		end
+		local p = table.remove(roads, bi)
+		for b, _ in pairs(p.reach) do
+			covered[b] = true
+		end
+		chosen[#chosen + 1] = { id = p.id, x = p.x, y = p.y }
+		log("'%s': road stop %s '%s' used, reaches %d building(s) no other stop reaches", wh.name, tostring(p.id),
+			stationLabel(p.id), bn)
+	end
+	return chosen
+end
+
+local function busLineColor()
+	local ok, c = pcall(api.type.Vec3f.new, 0.15, 0.45, 0.85)
+	if ok then
+		return c
+	end
+	return nil
+end
+
+-- Check the remembered bus lines still exist, and adopt bus lines found by name.
+local function findManagedBusLines(player, s)
+	local known = {}
+	for hubKey, lines in pairs(s.busLines) do
+		for k, l in pairs(lines) do
+			local exists = false
+			pcall(function()
+				exists = api.engine.entityExists(l)
+			end)
+			if exists and comp(l, CT().LINE) ~= nil and isMine(l, player) then
+				known[l] = true
+			else
+				log("remembered bus line %s (hub #%s, slice %s) no longer exists; forgetting it", tostring(l), hubKey, k)
+				lines[k] = nil
+			end
+		end
+		if next(lines) == nil then
+			s.busLines[hubKey] = nil
+		end
+	end
+	local ok, lines = pcall(api.engine.system.lineSystem.getLinesForPlayer, player)
+	for _, l in ipairs((ok and lines ~= nil) and toList(lines) or {}) do
+		local hubId, k = rules.parseBusLineName(nameOf(l))
+		if hubId ~= nil and not known[l] then
+			local hubKey = tostring(hubId)
+			s.busLines[hubKey] = s.busLines[hubKey] or {}
+			if s.busLines[hubKey][tostring(k)] == nil then
+				s.busLines[hubKey][tostring(k)] = l
+				known[l] = true
+				log("adopted bus line %s for hub #%s, slice %d, by its name", tostring(l), hubKey, k)
+			end
+		end
+	end
+end
+
+local function createBusLine(wh, k, line, player, s, nStops)
+	local name = rules.busLineName(wh.name, wh.id, k)
+	local hubKey, pk = tostring(wh.id), tostring(wh.id) .. "." .. tostring(k)
+	local ok, cmd = pcall(api.cmd.makeLineCreateCmd, name, busLineColor(), player, line)
+	if not ok or cmd == nil then
+		warn("makeLineCreateCmd failed for '%s': %s", name, tostring(cmd))
+		return false
+	end
+	local okSend, err = send(cmd, function(data, success, resultEntities)
+		if success then
+			local e = createdEntityOf(data, resultEntities)
+			if e ~= nil then
+				s.busLines[hubKey] = s.busLines[hubKey] or {}
+				s.busLines[hubKey][tostring(k)] = e
+				s.busPending[pk] = nil
+				log("created bus line '%s' (entity %s)", name, tostring(e))
+				notify("line_created", {
+					entity = entityRef(e),
+					lineName = name,
+					hubName = rules.stripTag(wh.name),
+					stops = nStops,
+					kind = "bus",
+				})
+			else
+				warn("created bus line '%s' but could not read its entity id; it is found again by its name", name)
+			end
+		else
+			warn("game rejected creating bus line '%s'", name)
+		end
+	end)
+	if not okSend then
+		warn("sendCommand (create) failed for '%s': %s", name, tostring(err))
+		return false
+	end
+	return true
+end
+
+local function processBusHub(wh, busHubs, roadStopIds, player, served, idx, opts, s, now, adoptLines)
+	local chosen = findBusStops(wh, busHubs, roadStopIds, player, served, idx, opts)
+	if #chosen == 0 then
+		log("'%s': no bus stops within %d m to serve; no bus lines", wh.name, wh.radius)
+		if adoptLines ~= nil and #adoptLines > 0 then
+			log("'%s': %d of your bus line(s) stop here but have no usable stops in range; not adopted", wh.name,
+				#adoptLines)
+		end
+		return
+	end
+	local slices = rules.sliceStops(wh.busPos, chosen, opts.busMaxStops)
+	log("'%s': %d bus stop(s) -> %d bus line(s) of at most %d stops, loading at station %s '%s'", wh.name, #chosen,
+		#slices, opts.busMaxStops, tostring(wh.busStation), stationLabel(wh.busStation))
+	local hubKey = tostring(wh.id)
+	-- Adopt the player's lines that stop at this hub into free slice numbers, lowest first; they are
+	-- then reshaped like the mod's own lines below and keep their buses.
+	if adoptLines ~= nil and #adoptLines > 0 then
+		s.busLines[hubKey] = s.busLines[hubKey] or {}
+		local lines = s.busLines[hubKey]
+		local nextLine = 1
+		for k = 1, #slices do
+			if lines[tostring(k)] == nil and s.busPending[hubKey .. "." .. tostring(k)] == nil
+				and adoptLines[nextLine] ~= nil then
+				local l = adoptLines[nextLine]
+				nextLine = nextLine + 1
+				lines[tostring(k)] = l
+				log("'%s': adopted your bus line %s '%s' as bus line %d; its buses stay on it", wh.name, tostring(l),
+					tostring(nameOf(l)), k)
+			end
+		end
+		for i = nextLine, #adoptLines do
+			log("'%s': your bus line %s '%s' stops here but the hub needs only %d line(s); left as it is", wh.name,
+				tostring(adoptLines[i]), tostring(nameOf(adoptLines[i])), #slices)
+		end
+	end
+	local have = s.busLines[hubKey] or {}
+	for k, slice in ipairs(slices) do
+		local desired = { { station = wh.busStation, isSource = true } }
+		local names = {}
+		for _, p in ipairs(slice) do
+			desired[#desired + 1] = { station = p.id, isSource = false }
+			names[#names + 1] = stationLabel(p.id)
+		end
+		local resolved = resolveStops(desired)
+		local label = rules.busLineName(wh.name, wh.id, k)
+		if #resolved < 2 or not resolved[1].isSource then
+			log("'%s': bus line %d has fewer than 2 usable stops; skipping", wh.name, k)
+		else
+			local keys = {}
+			for i, r in ipairs(resolved) do
+				keys[i] = r.key
+			end
+			local wantSig = rules.signature(keys)
+			local lineEntity = have[tostring(k)]
+			local pk = hubKey .. "." .. tostring(k)
+			if lineEntity == nil then
+				if s.busPending[pk] ~= nil then
+					log("'%s': bus line %d creation still pending; waiting", wh.name, k)
+				else
+					local line = buildLine(resolved, nil, nil, nil, true)
+					if line ~= nil and createBusLine(wh, k, line, player, s, #resolved - 1)
+						and (s.busLines[hubKey] == nil or s.busLines[hubKey][tostring(k)] == nil) then
+						s.busPending[pk] = now or 0
+						log("'%s': requested bus line %d: hub -> %s -> hub", wh.name, k, table.concat(names, " -> "))
+					end
+				end
+			else
+				s.busPending[pk] = nil
+				local existing = comp(lineEntity, CT().LINE)
+				if existing == nil then
+					warn("'%s': could not read bus line %s", wh.name, tostring(lineEntity))
+				else
+					local currentName = nameOf(lineEntity)
+					if not rules.isProtectedName(currentName) then
+						local okCmd, cmd = pcall(api.cmd.makeEntitySetNameCmd, lineEntity, label)
+						if okCmd and cmd ~= nil and send(cmd, function() end) then
+							log("'%s': renamed bus line '%s' -> '%s'", wh.name, tostring(currentName), label)
+						end
+					end
+					local haveKeys = {}
+					for i, st in ipairs(toList(existing.stops)) do
+						haveKeys[i] = stopKeyFromStop(st)
+					end
+					if rules.signature(haveKeys) == wantSig then
+						log("'%s': bus line %d up to date (%d stops)", wh.name, k, #resolved)
+					else
+						local line = buildLine(resolved, existing, nil, nil, true)
+						if line ~= nil then
+							updateLine(lineEntity, line, currentName or label)
+							log("'%s': bus line %d updated (stops %d -> %d): hub -> %s -> hub", wh.name, k, #haveKeys,
+								#resolved, table.concat(names, " -> "))
+						end
+					end
+				end
+			end
+		end
+	end
+	for k, l in pairs(have) do
+		if (tonumber(k) or 0) > #slices then
+			log("'%s': bus line %s '%s' is not needed any more (%d slice(s) now); left as it is, remove it by hand "
+				.. "if you like", wh.name, tostring(l), tostring(nameOf(l)), #slices)
+		end
+	end
+end
+
+local function manageBusLines(hubs, s, opts, now, player)
+	local roadStopIds = roadStopSet()
+	if roadStopIds == nil then
+		return
+	end
+	findManagedBusLines(player, s)
+	local busHubs = {}
+	for _, wh in ipairs(hubs) do
+		local st = busHubStation(wh)
+		local p = st and stationPos(st) or nil
+		if p ~= nil then
+			wh.busStation, wh.busPos = st, p
+			busHubs[#busHubs + 1] = wh
+		else
+			log("'%s': no bus terminal at this hub; no bus lines", wh.name)
+		end
+	end
+	if #busHubs == 0 then
+		return
+	end
+	local served, adopt = sortPlayerBusLines(hubs, player, s)
+	local idx = townBuildingIndex()
+	for _, wh in ipairs(busHubs) do
+		local ok, err = pcall(processBusHub, wh, busHubs, roadStopIds, player, served, idx, opts, s, now,
+			adopt[tostring(wh.id)])
+		if not ok then
+			warn("error making bus lines for hub '%s': %s", tostring(wh.name), tostring(err))
+		end
+	end
+end
+
+---------------------------------------------------------------------------------------------------
 -- Game script entry points
 ---------------------------------------------------------------------------------------------------
 
@@ -3812,6 +4452,14 @@ function M.postUpdate(_userParams, state, dt, _updateResult)
 				warn("could not check truck departures: %s", tostring(changed))
 			elseif changed then
 				state:set(s)
+			end
+			if debugOn then
+				local okP, paxChanged = pcall(watchPassengerDepartures, s)
+				if not okP then
+					warn("passenger test: could not check bus departures: %s", tostring(paxChanged))
+				elseif paxChanged then
+					state:set(s)
+				end
 			end
 		end
 
@@ -3851,6 +4499,11 @@ function M.postUpdate(_userParams, state, dt, _updateResult)
 					s.pending[k] = nil
 				end
 			end
+			for k, t in pairs(s.busPending) do
+				if now - t > opts.intervalDays * day then
+					s.busPending[k] = nil
+				end
+			end
 		end
 
 		local warehouses, managed, player = scan(s, opts, now)
@@ -3858,6 +4511,16 @@ function M.postUpdate(_userParams, state, dt, _updateResult)
 			local okM, errM = pcall(manageTrucks, warehouses, managed, s, opts, now, player)
 			if not okM then
 				warn("could not manage route trucks: %s", tostring(errM))
+			end
+			local okB, errB = pcall(manageBusLines, warehouses, s, opts, now, player)
+			if not okB then
+				warn("could not manage bus lines: %s", tostring(errB))
+			end
+			if debugOn then
+				local okP, errP = pcall(logPassengerLines, s, player)
+				if not okP then
+					warn("passenger test: could not read passenger lines: %s", tostring(errP))
+				end
 			end
 		end
 		local okT, errT = pcall(logTrips, s, now)

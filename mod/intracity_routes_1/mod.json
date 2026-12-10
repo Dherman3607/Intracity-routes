@@ -131,6 +131,16 @@
       "defaultIndex": 1,
       "yearFrom": 0,
       "yearTo": 0
+    },
+    {
+      "key": "ir_bus_max_stops",
+      "name": "Maximum stops per bus line",
+      "tooltip": "A [Hub] station with a bus terminal gets bus lines that loop from the hub through the stops around it and back. Its area is cut into slices by direction, one line per slice, with at most this many stops each (the hub not counted).",
+      "uiType": "Slider",
+      "values": ["2", "3", "4", "5", "6", "7", "8", "9", "10"],
+      "defaultIndex": 3,
+      "yearFrom": 0,
+      "yearTo": 0
     }
   ]
 }

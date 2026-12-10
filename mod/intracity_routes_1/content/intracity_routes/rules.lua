@@ -32,7 +32,107 @@ M.OPTIONS = {
 	truckWaitDays = { "ir_truck_wait", { 14, 30, 60, 90 }, 2 },
 	-- Route trucks: days an untagged truck must have stood in a depot before the mod may take it.
 	idleDays = { "ir_idle_days", { 3, 7, 14, 30 }, 2 },
+	-- Bus lines: the most stops on one line, the hub not counted (decided 2026-12-10, default 5).
+	busMaxStops = { "ir_bus_max_stops", { 2, 3, 4, 5, 6, 7, 8, 9, 10 }, 4 },
 }
+
+---------------------------------------------------------------------------------------------------
+-- Bus lines (decided with the user 2026-12-10; see TODO.md "Passenger routes")
+---------------------------------------------------------------------------------------------------
+
+local atan2 = math.atan2 or math.atan
+
+-- Split a hub's stops into pie slices: one slice per line, each a loop hub -> stops -> hub.
+-- Stops are sorted by direction from the hub and cut into ceil(n / maxPer) groups of near-equal
+-- size, starting after the widest empty angle so no slice straddles a cluster. Each slice is then
+-- ordered nearest-first from the hub. points = { { id, x, y } }; returns a list of slices.
+function M.sliceStops(hub, points, maxPer)
+	local n = #points
+	if n == 0 then
+		return {}
+	end
+	maxPer = math.max(1, maxPer or 5)
+	local sorted = {}
+	for i, p in ipairs(points) do
+		sorted[i] = { p = p, a = atan2(p.y - hub.y, p.x - hub.x) }
+	end
+	table.sort(sorted, function(a, b)
+		if a.a ~= b.a then
+			return a.a < b.a
+		end
+		return a.p.id < b.p.id
+	end)
+	-- Start after the widest gap between neighbouring directions (wrapping round).
+	local start, widest = 1, -1
+	for i = 1, n do
+		local prev = sorted[i == 1 and n or i - 1].a
+		local gap = sorted[i].a - prev
+		if gap <= 0 then
+			gap = gap + 2 * math.pi
+		end
+		if gap > widest then
+			start, widest = i, gap
+		end
+	end
+	local count = math.ceil(n / maxPer)
+	local base, extra = math.floor(n / count), n % count
+	local slices, pos = {}, 0
+	for k = 1, count do
+		local size = base + (k <= extra and 1 or 0)
+		local slice = {}
+		for _ = 1, size do
+			slice[#slice + 1] = sorted[(start - 1 + pos) % n + 1].p
+			pos = pos + 1
+		end
+		slices[k] = M.orderTour(hub, slice)
+	end
+	return slices
+end
+
+-- Bus lines are named "Cst [Hub] <hub name> Bus <k> #<hub id>.<k>" (k = slice number). The ".<k>"
+-- keeps parseLineName (freight lines) from taking them.
+function M.busLineName(hubName, hubId, k)
+	local base = M.stripTag(hubName)
+	if base == "" then
+		base = "Hub"
+	end
+	return string.format("%s%s %s Bus %d #%s.%d", M.PROTECT_PREFIX, M.TAG_PREFIX, base, k, tostring(hubId), k)
+end
+
+-- Lines tagged "[Taxi]" (any case, anywhere in the name) are never adopted by a hub (decided
+-- 2026-12-10). The mod tags lines that stop at two or more hub stations itself.
+M.TAXI_TAG = "[Taxi]"
+
+function M.isTaxiTagged(name)
+	return type(name) == "string" and string.find(string.lower(name), "[taxi]", 1, true) ~= nil
+end
+
+-- "Cst [Taxi] <name>": the "Cst " prefix keeps Auto Line Namer from renaming it (and dropping the tag).
+function M.taxiName(name)
+	name = name or "Line"
+	if string.sub(name, 1, #M.PROTECT_PREFIX) == M.PROTECT_PREFIX then
+		name = string.sub(name, #M.PROTECT_PREFIX + 1)
+	end
+	return M.PROTECT_PREFIX .. M.TAXI_TAG .. " " .. name
+end
+
+-- Hub id and slice number of a bus line name, or nil.
+function M.parseBusLineName(name)
+	if type(name) ~= "string" then
+		return nil
+	end
+	if string.sub(name, 1, #M.PROTECT_PREFIX) == M.PROTECT_PREFIX then
+		name = string.sub(name, #M.PROTECT_PREFIX + 1)
+	end
+	if string.lower(string.sub(name, 1, #M.TAG_PREFIX)) ~= string.lower(M.TAG_PREFIX) then
+		return nil
+	end
+	local id, k = string.match(name, "#(%d+)%.(%d+)%s*$")
+	if id == nil then
+		return nil
+	end
+	return tonumber(id), tonumber(k)
+end
 
 ---------------------------------------------------------------------------------------------------
 -- Route trucks (decided with the user 2026-12-04/05; see TODO.md "Automatic truck assignment")

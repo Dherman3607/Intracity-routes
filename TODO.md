@@ -181,6 +181,73 @@
   - Done 2026-12-07: freight routes are already anchored on `[Hub]` stations (see the entry below).
     A passenger route would use the hub's bus/passenger station from the same station group.
   First step: a log-only test of what passenger data a game script can read.
+  **Decided (user, 2026-12-07):** several short lines per hub (how to split the area and each line's
+  shape: still open, to decide after the test); passenger stations first, road stops only for areas
+  they miss (as for trucks); stops one of the player's own lines serves are skipped; the rules for
+  adding or sending back buses are chosen from the test's numbers.
+  **Test 1 (2026-12-07, short run, 2 bus lines of 1 bus each in Cave Spring):** readable: the
+  player's passenger lines (`filterLineCapacity`), buses per line, riders using a line (1-2),
+  people waiting per stop (0-1), riders on board at each stop departure (0). Not readable:
+  `getLineCapacityUsages(line, false)[pax]` (nil, logged "unreadable") and a bus's capacity
+  (`getVehicleCapacities` "none", as for a never-loaded truck). Changed to log every entry of
+  `getLineCapacityUsages` for both flags. Numbers too small to choose bus rules: needs a longer run.
+  **Test 2 (2026-12-07, 3 lines, 13-seat buses):** everything reads. `getLineCapacityUsages` is a
+  1-based list, index = cargo id + 1 (passengers id 0 at 1: "7/13"; the log now reads that slot).
+  A bus reports its seats ("1:13") once it has carried someone, like trucks. Load per leg works:
+  'Bus Passengers-Cli-LO-1' (4 stops) left its stops with 3-13 riders, once full (13/13 at 3rd
+  Street); the two Cave Spring lines carried 0-3. People waiting per stop stayed 0-4.
+  **Bus rules (decided by user, 2026-12-07, after test 2):** a trip's load = the average of its
+  legs, each leg weighted the same (riders leaving a stop / seats). Not the busiest leg: a line
+  full on one leg would get buses that run empty the rest of the way.
+  - Add one bus when each of the last 3 trips averaged at least the add setting AND the people
+    waiting (total over all the line's stops, averaged over the readings taken during those 3
+    trips) is at least the average seats of the line's buses (14 + 12 seats -> 13 waiting).
+  - Send one back (line has 2+ buses) when each of the last 3 trips averaged below the
+    send-back setting.
+  - Two settings, both sliders 1%-100% in 1% steps: add (default 80%), send back (default 35%).
+    The user asked for a slider "sticky" at the 10s; not possible in the mod settings screen (the
+    game's `gui/main/script_param_util.tl` has the step callback commented out), so the slider's
+    page step of 10 (page keys / clicking the track) gives the 10% jumps and dragging gives 1%.
+  - Still to build.
+  **Line split (decided by user, 2026-12-10):** pie slices around the hub, one line per slice;
+  each line is a loop hub -> stops -> hub (like the truck routes); max stops per line (hub not
+  counted) is a setting, default 5. Implementation (Claude): sort the hub's stops by direction
+  from the hub and cut them into ceil(stops / max) groups of near-equal count, so busy areas get
+  narrower slices; within a slice, visit stops nearest-first from the hub.
+  **First bus (decided by user, 2026-12-10):** a new hub's first line gets its first bus from the
+  player, by hand. Once one of the hub's lines has a bus, the mod may put one idle bus (from a
+  depot, never bought) on each of that hub's other lines that has none, including lines added later.
+  **Step 1 built 2026-12-10, not yet tested in-game: bus lines only, no bus handling.** A hub with a
+  bus terminal (Terminal.passengersLoad + TransportMode.BUS) gets loop lines named
+  "Cst [Hub] <hub> Bus <k> #<hub id>.<k>" (blue). Stops: your bus stations in range, then road stops
+  that reach at least 'few new businesses' (min 1) town buildings no other stop reaches; stops on
+  your own passenger lines are skipped; a stop in range of several bus hubs goes to the nearest.
+  Bus lines keep the game's default customFilters and stop configs (no cargo). When a hub needs
+  fewer slices, the extra line is left alone (logged). Not yet: takeover of bus lines when a hub's
+  id changes; bus handling (first bus, add, send back) = step 2.
+  **Adopting your lines (decided by user, 2026-12-10; replaces "skip stops your own lines serve"
+  for these lines):** a hub adopts your bus lines that stop at one of its stations: the line becomes
+  one of the hub's slice lines (renamed, stops reshaped, buses kept), filling free slice numbers
+  lowest first; extra lines beyond the slice count are left as they are. Never adopted: lines
+  tagged [Taxi] (any case, anywhere in the name). A line stopping at two or more hubs is left
+  alone and the mod renames it "Cst [Taxi] <name>" (Cst keeps Auto Line Namer off it). Stops of
+  any line not adopted are still skipped.
+  Test 1 (2026-12-10): both hubs found a bus terminal but no stops: road stops report no transport
+  modes (bus=false truck=false, passengersLoad true), so every road stop was rejected. Fixed: a
+  road stop counts when a terminal loads passengers; stations still need the BUS mode.
+  Test: tag a station that has a bus terminal [Hub], with a few bus stops / bus stations around it
+  that none of your own lines use, refresh, and check stdout for "bus stop(s) -> N bus line(s)".
+  **Log test built 2026-12-07.** Read-only, debugging on only; watches the
+  player's own passenger lines, never the mod's. API used (from the game's tealdef): per refresh
+  `lineSystem.getLinesForPlayer` + `util.line.filterLineCapacity(false, true, line)`,
+  `transportVehicleSystem.getLineVehicles`, `simPersonSystem.getSimPersonsForLine`,
+  `util.line.getLineCapacityUsages(line, false)[pax]`,
+  `simEntityAtTerminalSystem.getLineStopSimEntitiesCount(line, stop0, pax)`; per bus departure
+  (a change in `lineStopDepartures[i]`) `simEntityAtVehicleSystem.getVehicleSimEntitiesCountForCargoType`.
+  Test: build one or two ordinary bus lines of your own, run a few weeks, then check stdout for
+  "passenger test: line ..." (refresh summary) and "passenger test: ... left stop N ... with X
+  rider(s)" (load per leg). Also not yet used: `util.station.isStationOfType(station, false)` for
+  passenger stations, `simPersonSystem.getSimPersonsForDestination` for where people want to go.
 - [ ] **Hub stations replace tagged warehouses (built 2026-12-07; single hub confirmed in-game).**
   Test 1 (2026-12-07, Chino Hills): the user tagged the truck station "[hub] Sunset Street Station";
   the tag was found on the station group, the station loads from 1 warehouse (Vegetables, Fuel), and
