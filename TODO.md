@@ -254,7 +254,15 @@
   "hub #71664 takes over 1 bus line(s) of #117063 (its lines stop within the hub's radius)", the
   line was renamed to #71664.1 and kept its bus. Ash Street left the line (outside 500 m of the
   new hub). The startup "settings:" log line now has a second "settings: buses:" line (2026-12-10).
-  **Bus radius settings (user, 2026-12-10), not yet tested in-game:** "Default bus radius" (default
+  **Bus stations need town coverage too (user, 2026-12-11), confirmed in-game 2026-12-11** (Chulmleigh: "bus station 42083 'Blyth Clay Pit' not used: reaches 0 town building(s)"): on a new map
+  the Hinckley hub made a line to 'Bentham Crop Farm', the farm's own station (it has a bus
+  terminal loading passengers). User: a business should not get an automatic line. Now bus stations
+  go through the same rule as road stops: used only if they reach at least 'few new businesses'
+  (min 1) town buildings no chosen stop or the hub reaches (stations picked first, then road stops).
+  Test: the Hinckley hub should log "bus station 32480 'Bentham Crop Farm' not used". Its existing
+  line is left alone (the mod never deletes lines).
+  **Bus radius settings (user, 2026-12-10), confirmed in-game 2026-12-11** ("settings: buses: radius
+  2000 m (max 20000 m)"). Was: not yet tested in-game: "Default bus radius" (default
   2000 m) and "Maximum bus radius" (default 20 km), separate from the freight radius; values 500 m
   steps to 5 km, then 5 km steps to 20 km ("5 km" and up shown in km). A tag number ([Hub 700])
   applies to buses too, capped by the bus maximum. Test: full restart, check "settings: buses:
@@ -316,13 +324,24 @@
   history (user). Test: tag Chino Hills' / Norristown's / Lawton's station `[Hub]` and check stdout for
   "hub #... takes over line", "trucks load at station ... from N warehouse(s)", and that no route
   is recreated. The tag is read from the station group name (confirmed in test 1).
+- [ ] **Publishing on mod.io (in-game Mod Manager; guide pasted by user 2026-12-11).** Upload source:
+  `<Steam>\userdata\<id>\3493540\local\staging_area\intracity_routes_1\` (the whole mod folder).
+  Needs: `_metadata\modinfo.json` with name, summary (added), description, tags (not set: choose
+  them in the upload dialog or tell Claude the valid tag names); `_metadata\0.png` logo, 1920 x 1080
+  PNG (user's screenshot). Remove the copy in `steamapps\common\Transport Fever 3\mods\release\`
+  first (duplicate modId: the game warns and uses the staging copy). Restart, Mod Manager -> My Mods,
+  dialog must say "A new mod will be created on mod.io." After upload the game writes
+  `_metadata\mod.io_fileid.txt` (the numeric mod id): copy it into this repo at
+  `_metadata/` (repository root) so a fresh copy never loses the link. Updates: raise
+  `revision` in mod.json (now 1), restart, upload only if the dialog says "The existing mod on
+  mod.io will be updated."
 - [ ] **Custom icon for "Intracity route created"** (you make the art; GIMP is not installed yet). Spec, matching
   the game's `relation_truck_plus@2x.tga`: 48 × 48 px, greyscale (one channel), white symbol on black
   (the game tints white to the notification colour), uncompressed TGA, named `<name>@2x.tga`. Style: simple
   heavy shapes (~2 px stroke), object plus a small badge (+, −, ×, wrench) in the top-right corner.
-  Save it in `mod/intracity_routes_1/content/intracity_routes/icons/`. Then Claude: adds it to
+  Save it in `content/icons/`. Then Claude: adds it to
   `_content.json`, adds a `texture_metadata_cache.lua` entry (channels 1, extent 24 × 24), points
-  `line_created.script.lua` at `intracity_routes_1::/intracity_routes/icons/<name>.tga`, and checks the
+  `line_created.script.lua` at `intracity_routes_1::/icons/<name>.tga`, and checks the
   file. Needs a full game restart. Until then the game's `relation_truck_plus` icon stays.
 
 ## Use the game's own functions instead of ours (review 2026-12-03)

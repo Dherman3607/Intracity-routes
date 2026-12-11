@@ -20,9 +20,9 @@
 local function loadRules()
 	local loader = ug_require or require
 	for _, path in ipairs({
-		"intracity_routes_1::/intracity_routes/rules.lua",
-		"/intracity_routes/rules.lua",
-		"::/intracity_routes/rules.lua",
+		-- Files sit directly in content/, as in Urban Games' own mods (flattened 2026-12-11).
+		"intracity_routes_1::/rules.lua",
+		"/rules.lua",
 	}) do
 		local ok, result = pcall(loader, path)
 		if ok and type(result) == "table" then
@@ -1905,7 +1905,7 @@ local function send(cmd, onResult)
 end
 
 -- Game notifications (pop-up and notification log). The mod's own types live in
--- content/intracity_routes/notifications/<name>.res.lua + .script.lua; they are posted the way the
+-- content/notifications/<name>.res.lua + .script.lua; they are posted the way the
 -- game posts its own (availability_notifications.script.tl): a "Notifications"/"add" script event
 -- with the type's .script name. The registered name is looked up once, so it does not depend on
 -- how the game prefixes mod resources.
@@ -1917,7 +1917,7 @@ local function notificationType(file)
 		return cached or nil
 	end
 	notificationTypeNames[file] = false
-	local wanted = "intracity_routes/notifications/" .. file .. ".res"
+	local wanted = "notifications/" .. file .. ".res"
 	local found = nil
 	-- What the game reports, for the warning below if nothing matches.
 	local count, samples, others = 0, {}, {}
@@ -1929,7 +1929,8 @@ local function notificationType(file)
 				samples[#samples + 1] = tostring(name)
 			end
 			if type(name) == "string" then
-				if string.sub(name, -#wanted) == wanted then
+				-- Ours only: another mod may have a notifications/<same name>.res too.
+				if string.sub(name, -#wanted) == wanted and string.find(name, rules.MOD_ID, 1, true) then
 					found = string.gsub(name, "%.res$", ".script")
 					break
 				end
@@ -1944,7 +1945,7 @@ local function notificationType(file)
 	-- Direct lookups by the names the game would most likely use for a mod resource.
 	local finds = {}
 	if found == nil then
-		for _, candidate in ipairs({ rules.MOD_ID .. "::/" .. wanted, "::/" .. wanted, "/" .. wanted, wanted }) do
+		for _, candidate in ipairs({ rules.MOD_ID .. "::/" .. wanted }) do
 			local okFind, id = pcall(api.res.genericRep.find, candidate)
 			finds[#finds + 1] = string.format("%s -> %s", candidate, okFind and tostring(id) or ("error " .. tostring(id)))
 			if okFind and type(id) == "number" and id >= 0 and found == nil then
@@ -4187,8 +4188,9 @@ local function nearestBusHub(p, busHubs)
 	return best
 end
 
--- The stops of one bus hub: { id, x, y }, bus stations first, then the road stops that reach at
--- least `minNew` (at least 1) town buildings no chosen stop or the hub reaches, most new first.
+-- The stops of one bus hub: { id, x, y }, bus stations first, then road stops. Each must reach at
+-- least `minNew` (at least 1) town buildings no chosen stop or the hub reaches; most new first.
+-- Stations too (user, 2026-12-11), so an industry's own station out of town (a farm) is skipped.
 local function findBusStops(wh, busHubs, roadStopIds, player, served, idx, opts)
 	local center, radius = wh.busPos, wh.busRadius
 	local own = {}
@@ -4221,7 +4223,6 @@ local function findBusStops(wh, busHubs, roadStopIds, player, served, idx, opts)
 						roads[#roads + 1] = rec
 					else
 						stations[#stations + 1] = rec
-						log("'%s': bus station %s '%s' used", wh.name, tostring(st), stationLabel(st))
 					end
 				end
 			end
@@ -4231,51 +4232,48 @@ local function findBusStops(wh, busHubs, roadStopIds, player, served, idx, opts)
 		log("'%s': %d passenger stop(s) in range skipped: %d served by your own lines, %d nearer another hub",
 			wh.name, nServed + nOther, nServed, nOther)
 	end
-	-- Road stops only for the gaps the hub and the bus stations leave.
+	-- Stations first, then road stops for the gaps the hub and the stations leave. Each pick is
+	-- the stop reaching the most town buildings not yet reached (ties: nearer, then lower id).
 	local covered = townBuildingsReached(wh.busStation, idx)
-	for _, p in ipairs(stations) do
-		for b, _ in pairs(townBuildingsReached(p.id, idx)) do
-			covered[b] = true
-		end
-	end
 	local need = math.max(1, opts.minNew or 1)
-	for _, p in ipairs(roads) do
-		p.reach = townBuildingsReached(p.id, idx)
-		p.d = dist(p, center)
-	end
 	local chosen = {}
-	for i, p in ipairs(stations) do
-		chosen[i] = p
-	end
-	while #roads > 0 do
-		local bi, bn = nil, -1
-		for i, p in ipairs(roads) do
-			local n = 0
-			for b, _ in pairs(p.reach) do
-				if not covered[b] then
-					n = n + 1
+	local function pick(list, kind)
+		for _, p in ipairs(list) do
+			p.reach = townBuildingsReached(p.id, idx)
+			p.d = dist(p, center)
+		end
+		while #list > 0 do
+			local bi, bn = nil, -1
+			for i, p in ipairs(list) do
+				local n = 0
+				for b, _ in pairs(p.reach) do
+					if not covered[b] then
+						n = n + 1
+					end
+				end
+				p.new = n
+				if n > bn or (n == bn and (p.d < list[bi].d or (p.d == list[bi].d and p.id < list[bi].id))) then
+					bi, bn = i, n
 				end
 			end
-			p.new = n
-			if n > bn or (n == bn and (p.d < roads[bi].d or (p.d == roads[bi].d and p.id < roads[bi].id))) then
-				bi, bn = i, n
+			if bn < need then
+				for _, p in ipairs(list) do
+					log("'%s': %s %s '%s' not used: reaches %d town building(s) no other stop reaches (needs %d)",
+						wh.name, kind, tostring(p.id), stationLabel(p.id), p.new, need)
+				end
+				return
 			end
-		end
-		if bn < need then
-			for _, p in ipairs(roads) do
-				log("'%s': road stop %s '%s' not used: reaches %d building(s) no other stop reaches (needs %d)",
-					wh.name, tostring(p.id), stationLabel(p.id), p.new, need)
+			local p = table.remove(list, bi)
+			for b, _ in pairs(p.reach) do
+				covered[b] = true
 			end
-			break
+			chosen[#chosen + 1] = { id = p.id, x = p.x, y = p.y }
+			log("'%s': %s %s '%s' used, reaches %d town building(s) no other stop reaches", wh.name, kind,
+				tostring(p.id), stationLabel(p.id), bn)
 		end
-		local p = table.remove(roads, bi)
-		for b, _ in pairs(p.reach) do
-			covered[b] = true
-		end
-		chosen[#chosen + 1] = { id = p.id, x = p.x, y = p.y }
-		log("'%s': road stop %s '%s' used, reaches %d building(s) no other stop reaches", wh.name, tostring(p.id),
-			stationLabel(p.id), bn)
 	end
+	pick(stations, "bus station")
+	pick(roads, "road stop")
 	return chosen
 end
 

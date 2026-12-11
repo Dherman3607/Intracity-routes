@@ -76,10 +76,11 @@ route on its **last 3 finished trips**:
 
 A hub whose station has a bus terminal gets bus lines.
 
-- **Stops:** your bus stations within "Default bus radius" (2000 m) first, then kerbside bus stops
-  that reach town buildings no other stop reaches (at least the "Skip road stops that reach few new
-  businesses" number). The mod does not build bus stops: place them yourself and they join a line
-  at the next refresh. A stop in range of two hubs goes to the nearer one.
+- **Stops:** bus stations within "Default bus radius" (2000 m) first, then kerbside bus stops. A
+  stop is used only if it reaches town buildings no other stop reaches (at least the "Skip road
+  stops that reach few new businesses" number), so an industry's own station out of town, such as
+  a farm's, gets no line. The mod does not build bus stops: place them yourself and they join a
+  line at the next refresh. A stop in range of two hubs goes to the nearer one.
 - **Lines:** the area around the hub is cut into slices by direction, one loop line per slice
   (hub → stops → hub), with at most "Maximum stops per bus line" (5) stops each. Lines are named
   `Cst [Hub] <hub name> Bus <n> #<id>.<n>` and coloured blue. Every stop on them loads passengers.
@@ -148,7 +149,7 @@ of how full the bus was when it left each stop.
 
 ## Install
 
-Copy the folder `mod/intracity_routes_1` into your TF3 user `mods` folder, then enable it when
+Copy the mod folder (`mod.json`, `_content.json`, `_metadata`, `content`) into your TF3 user `mods` folder, then enable it when
 starting or loading a game. Settings are in the mod's options at game start.
 
 Do not put it in the mod.io folder (`C:\Users\Public\mod.io\10640\mods`): that folder is managed by
@@ -201,15 +202,17 @@ Checked against installed TF3 mods (2026-11-29):
 - Scripts load other mod files with `ug_require` inside `pcall`, not plain `require`.
 - The `mod.json` `params` block (ComboBox / Slider, `defaultIndex` 0-based, `yearFrom`/`yearTo`)
   matches installed mods. Keep it in sync with `rules.OPTIONS` (1-based defaults).
-- `_metadata/modinfo.json` does not appear in any installed mod. It is kept in case local mods use it
-  for their name and description; it is likely unused.
+- `_metadata/modinfo.json` (name, summary, description, tags) and `_metadata/0.png` (logo,
+  1920 × 1080) make the mod.io page; Urban Games' own mods have both (checked 2026-12-11).
+- Files sit directly in `content/`, as in Urban Games' own mods (flattened 2026-12-11; was
+  `content/intracity_routes/`).
 
 ```
-mod/intracity_routes_1/
-  mod.json                       mod id + settings
-  _metadata/modinfo.json         display name/description
+intracity-routes/   (repository root = the mod folder)
+  mod.json                       mod id, revision, settings
   _content.json                  list of every file under content/
-  content/intracity_routes/
+  _metadata/modinfo.json         mod.io page: name, summary, description
+  content/
     intracity_routes.gs.lua      game script descriptor
     intracity_routes.script.lua  engine-state logic (hubs, lines, stops, trucks, buses)
     rules.lua                    pure logic (tags, vehicle rules, ordering, options)
@@ -220,9 +223,9 @@ mod/intracity_routes_1/
 
 When the mod creates a line it posts an Info notification ("Intracity route created" or
 "Intracity bus line created"). It is the mod's own notification type
-(`content/intracity_routes/notifications/line_created.res.lua` + `.script.lua`, same layout as the
+(`content/notifications/line_created.res.lua` + `.script.lua`, same layout as the
 game's `game_mechanics/notifications/types`; registered as
-`intracity_routes_1::/intracity_routes/...`), posted with
+`intracity_routes_1::/notifications/...`), posted with
 `makeScriptingSendEventCmd("", "Notifications", "add", {type, params, autoDismissDuration})`.
 Clicking uses the game's `notification_util.makeDefaultOnClick` with the line as
 `entity_util.makeEntityAndRevision0(line)`: it moves the camera to the line and opens it.
