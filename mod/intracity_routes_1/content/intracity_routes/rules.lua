@@ -14,7 +14,7 @@ M.OPTIONS = {
 	maxStops = { "ir_max_stops", { 8, 16, 32, 64 }, 2 },
 	intervalDays = { "ir_interval", { 1, 3, 7, 14 }, 2 },
 	-- "plan": debug logging, and new road stops are only planned (logged), never built.
-	debug = { "ir_debug", { "off", "on", "plan" }, 2 },
+	debug = { "ir_debug", { "off", "on", "plan" }, 1 },
 	-- On by default. It crashed the game until every stop got full-length cargo lists (see README).
 	autoCargo = { "ir_auto_cargo", { false, true }, 2 },
 	-- Leave out road stops where too few of the surrounding buildings accept the warehouse's cargo.
@@ -39,6 +39,13 @@ M.OPTIONS = {
 	-- Bus lines: days to wait after a bus was added or sent back before the line is judged again.
 	busWaitDays = { "ir_bus_wait", { 14, 30, 60, 90 }, 2 },
 }
+
+-- Bus lines: their own radius settings (decided 2026-12-10): 500 m steps to 5 km, then 5 km steps
+-- to 20 km. Default 2000 m, maximum 20 km. A hub's tag number ([Hub 700]) applies to buses too,
+-- capped by the bus maximum.
+local BUS_RADII = { 500, 1000, 1500, 2000, 2500, 3000, 3500, 4000, 4500, 5000, 10000, 15000, 20000 }
+M.OPTIONS.busRadius = { "ir_bus_radius", BUS_RADII, 4 }
+M.OPTIONS.busMaxRadius = { "ir_bus_max_radius", BUS_RADII, 13 }
 
 -- 1%..100% as fractions, for the two bus sliders (decided 2026-12-07: 1% steps; the slider's page
 -- step of 10 gives the 10% jumps).
@@ -210,9 +217,8 @@ end
 
 -- Add a truck only if, for at least one cargo the route loads: town demand >= DEMAND_RATIO x supply
 -- and warehouse stock >= STOCK_LOADS x the new truck's capacity for that cargo.
--- TESTING ONLY: 1.15 so Chino Hills (Fuel x1.24) can get a truck (2026-12-06). The user decided
--- 1.5 for release: set it back before release (TODO.md).
-M.DEMAND_RATIO = 1.15
+-- 1.5 decided by the user for release (was 1.15 for testing 2026-12-06 to 2026-12-10).
+M.DEMAND_RATIO = 1.5
 M.STOCK_LOADS = 2
 -- A route is judged on its last RECENT_DEPARTURES finished trips, counted since the last change
 -- (decided with the user 2026-12-06: an old empty trip, e.g. while the warehouse was being restocked,

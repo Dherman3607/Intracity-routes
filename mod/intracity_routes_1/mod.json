@@ -58,7 +58,7 @@
       "tooltip": "Write diagnostic messages prefixed [Intracity] to the game log. 'On, plan road stops only': also log where new road stops would go, but build none (dry run of 'Build road stops').",
       "uiType": "ComboBox",
       "values": ["Off", "On", "On, plan road stops only"],
-      "defaultIndex": 1,
+      "defaultIndex": 0,
       "yearFrom": 0,
       "yearTo": 0
     },
@@ -129,6 +129,26 @@
       "uiType": "ComboBox",
       "values": ["3 days", "7 days", "14 days", "30 days"],
       "defaultIndex": 1,
+      "yearFrom": 0,
+      "yearTo": 0
+    },
+    {
+      "key": "ir_bus_radius",
+      "name": "Default bus radius",
+      "tooltip": "Bus lines of a [Hub] station use the bus stops and bus stations within this distance. A number in the station name, e.g. [Hub 700], sets the radius for that hub instead.",
+      "uiType": "ComboBox",
+      "values": ["500 m", "1000 m", "1500 m", "2000 m", "2500 m", "3000 m", "3500 m", "4000 m", "4500 m", "5 km", "10 km", "15 km", "20 km"],
+      "defaultIndex": 3,
+      "yearFrom": 0,
+      "yearTo": 0
+    },
+    {
+      "key": "ir_bus_max_radius",
+      "name": "Maximum bus radius",
+      "tooltip": "Upper limit for any hub's bus radius, including one set in the station name.",
+      "uiType": "ComboBox",
+      "values": ["500 m", "1000 m", "1500 m", "2000 m", "2500 m", "3000 m", "3500 m", "4000 m", "4500 m", "5 km", "10 km", "15 km", "20 km"],
+      "defaultIndex": 12,
       "yearFrom": 0,
       "yearTo": 0
     },

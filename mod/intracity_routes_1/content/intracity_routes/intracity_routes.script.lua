@@ -4180,7 +4180,7 @@ local function nearestBusHub(p, busHubs)
 	local best, bestD = nil, math.huge
 	for _, h in ipairs(busHubs) do
 		local d = dist(p, h.busPos)
-		if d <= h.radius and (d < bestD or (d == bestD and best ~= nil and h.id < best.id)) then
+		if d <= h.busRadius and (d < bestD or (d == bestD and best ~= nil and h.id < best.id)) then
 			best, bestD = h, d
 		end
 	end
@@ -4190,7 +4190,7 @@ end
 -- The stops of one bus hub: { id, x, y }, bus stations first, then the road stops that reach at
 -- least `minNew` (at least 1) town buildings no chosen stop or the hub reaches, most new first.
 local function findBusStops(wh, busHubs, roadStopIds, player, served, idx, opts)
-	local center, radius = wh.busPos, wh.radius
+	local center, radius = wh.busPos, wh.busRadius
 	local own = {}
 	for _, st in ipairs(wh.stations) do
 		own[st] = true
@@ -4363,7 +4363,7 @@ end
 local function processBusHub(wh, busHubs, roadStopIds, player, served, idx, opts, s, now, adoptLines)
 	local chosen = findBusStops(wh, busHubs, roadStopIds, player, served, idx, opts)
 	if #chosen == 0 then
-		log("'%s': no bus stops within %d m to serve; no bus lines", wh.name, wh.radius)
+		log("'%s': no bus stops within %d m to serve; no bus lines", wh.name, wh.busRadius)
 		if adoptLines ~= nil and #adoptLines > 0 then
 			log("'%s': %d of your bus line(s) stop here but have no usable stops in range; not adopted", wh.name,
 				#adoptLines)
@@ -4523,7 +4523,7 @@ local function takeOverBusLines(hubs, busHubs, s)
 			end
 			for _, st in ipairs(li.stations) do
 				local p = stationPos(st)
-				if p ~= nil and dist(p, wh.busPos) <= wh.radius then
+				if p ~= nil and dist(p, wh.busPos) <= wh.busRadius then
 					byRange = true
 				end
 			end
@@ -4590,6 +4590,9 @@ local function manageBusLines(hubs, s, opts, now, player)
 		local p = st and stationPos(st) or nil
 		if p ~= nil then
 			wh.busStation, wh.busPos = st, p
+			-- Own bus radius (2026-12-10); a number in the hub's tag applies to buses too.
+			wh.busRadius = rules.effectiveRadius(wh.tag and wh.tag.radius or nil, opts.busRadius,
+				opts.busMaxRadius)
 			busHubs[#busHubs + 1] = wh
 		else
 			log("'%s': no bus terminal at this hub; no bus lines", wh.name)
@@ -5003,6 +5006,10 @@ function M.postUpdate(_userParams, state, dt, _updateResult)
 				opts.minShare < 0 and "off" or string.format("%.0f%%", opts.minShare * 100), opts.minNew,
 				opts.buildStops,
 				opts.defaultRadius, opts.maxRadius, opts.maxStops, opts.intervalDays)
+			log("settings: buses: radius %d m (max %d m), max %d stops per bus line, max %d bus(es) per line, "
+				.. "wait %d day(s) after adding or removing a bus, add one at %.0f%% load, send one back below %.0f%%",
+				opts.busRadius, opts.busMaxRadius, opts.busMaxStops, opts.maxBuses, opts.busWaitDays,
+				opts.busAddAt * 100, opts.busBackBelow * 100)
 		end
 
 		-- A pending creation older than one interval has failed; allow a retry.

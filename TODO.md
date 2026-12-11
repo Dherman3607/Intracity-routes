@@ -1,7 +1,7 @@
 # TODO
 
-- [ ] **Before release: set `rules.DEMAND_RATIO` back to 1.5.** Lowered to 1.15 on 2026-12-06 only to
-  test adding a truck (Chino Hills Fuel was x1.24). The user decided 1.5 for release.
+- [x] **Before release: set `rules.DEMAND_RATIO` back to 1.5** (done 2026-12-10). Lowered to 1.15 on
+  2026-12-06 only to test adding a truck (Chino Hills Fuel was x1.24). The user decided 1.5 for release.
 - [x] **Full rename to Intracity Routes (done 2026-12-07; confirmed in-game on a new save the same
   day):** the game loaded `intracity_routes_1` from `mods/release/intracity-routes/mod/`, settings
   read with their defaults, the notification type registered under the new id, hub '[hub] Cave Spring
@@ -253,7 +253,12 @@
   'Bus Passengers-Cli-LO-1' as #117063.1; after the tag moved back to Clinton Station Transfer,
   "hub #71664 takes over 1 bus line(s) of #117063 (its lines stop within the hub's radius)", the
   line was renamed to #71664.1 and kept its bus. Ash Street left the line (outside 500 m of the
-  new hub). The startup "settings:" log line does not list the bus settings yet.
+  new hub). The startup "settings:" log line now has a second "settings: buses:" line (2026-12-10).
+  **Bus radius settings (user, 2026-12-10), not yet tested in-game:** "Default bus radius" (default
+  2000 m) and "Maximum bus radius" (default 20 km), separate from the freight radius; values 500 m
+  steps to 5 km, then 5 km steps to 20 km ("5 km" and up shown in km). A tag number ([Hub 700])
+  applies to buses too, capped by the bus maximum. Test: full restart, check "settings: buses:
+  radius 2000 m (max 20000 m)" and that Clinton Station Transfer gets Ash Street back.
   Step 2 test (2026-12-10, 3 game months + more): trip tracking works (a 3-stop loop with one bus
   takes about a month; Clinton 41%, 26%, 23%, Cave Spring 23%, ...; 2-4 waiting); "no change: not
   every trip at least 80%" as expected. Send back confirmed: the user put a second bus on Clinton,
